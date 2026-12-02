@@ -98,47 +98,79 @@
         <h2>Per-project secrets</h2>
         <p class="muted small">Encrypted with AES-256-GCM in SQLite and injected into this project's services in memory (never written to <code>.env</code>).</p>
       </div>
-      <button type="button" class="btn btn-secondary btn-sm" onclick="openModal('bulk-secrets-modal')">Bulk paste .env</button>
+      <div class="actions">
+        <div class="seg-toggle" role="group" aria-label="Secrets editor view">
+          <button type="button" id="seg-btn-table" class="seg-btn active" onclick="setSecretsView('table', {{.Project.ID}})">Table</button>
+          <button type="button" id="seg-btn-json" class="seg-btn" onclick="setSecretsView('json', {{.Project.ID}})">JSON</button>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="openModal('bulk-secrets-modal')">Bulk paste .env</button>
+      </div>
     </div>
 
-    <form method="post" action="/projects/{{.Project.ID}}/secrets" class="secret-add-form">
-      <input type="text" id="secret-key-input" name="key" placeholder="SECRET_KEY" pattern="[A-Za-z_][A-Za-z0-9_]*" required class="mono">
-      <input type="password" id="secret-val-input" name="value" placeholder="Secret value" required>
-      <label class="check"><input type="checkbox" name="redeploy" checked> Redeploy now</label>
-      <button type="submit" class="btn btn-primary btn-sm">Save secret</button>
-    </form>
+    <div id="secrets-table-head-form">
+      <form method="post" action="/projects/{{.Project.ID}}/secrets" class="secret-add-form">
+        <input type="text" id="secret-key-input" name="key" placeholder="SECRET_KEY" pattern="[A-Za-z_][A-Za-z0-9_]*" required class="mono">
+        <input type="password" id="secret-val-input" name="value" placeholder="Secret value" required>
+        <label class="check"><input type="checkbox" name="redeploy" checked> Redeploy now</label>
+        <button type="submit" class="btn btn-primary btn-sm">Save secret</button>
+      </form>
+    </div>
   </div>
 
-  <div class="card">
+  <div id="secrets-table-view" class="card">
     {{if .Secrets}}
-    <table class="table">
-      <thead>
-        <tr>
-          <th>Key</th>
-          <th>Value</th>
-          <th>Updated</th>
-          <th class="right">Actions</th>
-        </tr>
-      </thead>
-      <tbody>
-        {{range .Secrets}}
-        <tr>
-          <td class="mono">{{.Key}}</td>
-          <td class="mono" id="sec-val-{{.ID}}">••••••••••••</td>
-          <td class="muted small">{{.UpdatedAt.Local.Format "2006-01-02 15:04"}}</td>
-          <td class="right actions-cell">
-            <button type="button" class="btn btn-xs btn-secondary" onclick="revealSecret({{$.Project.ID}}, {{.ID}}, this)">Reveal</button>
-            <form method="post" action="/projects/{{$.Project.ID}}/secrets/{{.ID}}/delete" class="inline-form" onsubmit="return confirm('Delete secret {{.Key}}?')">
-              <button type="submit" class="btn btn-xs btn-danger">Delete</button>
-            </form>
-          </td>
-        </tr>
-        {{end}}
-      </tbody>
-    </table>
+    <div class="table-wrap">
+      <table class="table secrets-table">
+        <colgroup>
+          <col class="col-sec-key">
+          <col class="col-sec-val">
+          <col class="col-sec-date">
+          <col class="col-sec-act">
+        </colgroup>
+        <thead>
+          <tr>
+            <th>Key</th>
+            <th>Value</th>
+            <th>Updated</th>
+            <th class="right">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .Secrets}}
+          <tr>
+            <td class="mono cell-key" title="{{.Key}}">{{.Key}}</td>
+            <td><div class="secret-val-box mono" id="sec-val-{{.ID}}">••••••••••••</div></td>
+            <td class="muted small">{{.UpdatedAt.Local.Format "2006-01-02 15:04"}}</td>
+            <td class="right actions-cell">
+              <button type="button" class="btn btn-xs btn-secondary" onclick="revealSecret({{$.Project.ID}}, {{.ID}}, this)">Reveal</button>
+              <button type="button" class="btn btn-xs btn-ghost" onclick="copySecret({{$.Project.ID}}, {{.ID}}, this)">Copy</button>
+              <form method="post" action="/projects/{{$.Project.ID}}/secrets/{{.ID}}/delete" class="inline-form" onsubmit="return confirm('Delete secret {{.Key}}?')">
+                <button type="submit" class="btn btn-xs btn-danger">Delete</button>
+              </form>
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
     {{else}}
       <div class="empty-inline"><p class="muted">No secrets stored for this project yet.</p></div>
     {{end}}
+  </div>
+
+  <div id="secrets-json-view" class="card hidden">
+    <form method="post" action="/projects/{{.Project.ID}}/secrets/json" class="stack" onsubmit="return validateSecretsJSONForm()">
+      <div class="modal-head">
+        <p class="muted small" style="margin:0;">Saving JSON replaces this project's secrets with the keys below (omitted keys are removed).</p>
+        <button type="button" class="btn btn-xs btn-secondary" onclick="formatSecretsJSON()">Format JSON</button>
+      </div>
+      <textarea id="secrets-json-editor" name="json_text" rows="14" class="mono json-editor" spellcheck="false" placeholder="{}"></textarea>
+      <div id="json-status" class="small muted"></div>
+      <div class="modal-foot" style="justify-content:space-between;align-items:center;">
+        <label class="check"><input type="checkbox" name="redeploy" checked> Redeploy project after save</label>
+        <button type="submit" class="btn btn-primary btn-sm">Save JSON</button>
+      </div>
+    </form>
   </div>
 
   <dialog id="bulk-secrets-modal" class="modal">

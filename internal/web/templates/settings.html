@@ -48,4 +48,52 @@
     </form>
   </div>
 </div>
+
+<div class="card stack" style="margin-top:20px;">
+  <div>
+    <h2>Container registries</h2>
+    <p class="muted small">Store encrypted credentials for private Docker registries (GitHub Container Registry <code>ghcr.io</code>, Docker Hub <code>docker.io</code>, GitLab, etc.). Injected ephemerally via <code>DOCKER_CONFIG</code> during deploys.</p>
+  </div>
+
+  <form method="post" action="/settings/registries" class="registry-add-form">
+    <input type="text" name="server" list="registry-presets" placeholder="ghcr.io" required class="mono">
+    <datalist id="registry-presets">
+      <option value="ghcr.io">
+      <option value="docker.io">
+      <option value="registry.gitlab.com">
+    </datalist>
+    <input type="text" name="username" placeholder="Username" required autocomplete="off">
+    <input type="password" name="password" placeholder="PAT / access token (read:packages)" required autocomplete="new-password">
+    <button type="submit" class="btn btn-primary btn-sm">Save registry</button>
+  </form>
+
+  {{if .Registries}}
+  <table class="table">
+    <thead>
+      <tr>
+        <th>Registry</th>
+        <th>Username</th>
+        <th>Added</th>
+        <th class="right">Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .Registries}}
+      <tr>
+        <td class="mono">{{.Server}}</td>
+        <td class="mono">{{.Username}}</td>
+        <td class="muted small">{{.CreatedAt.Local.Format "2006-01-02 15:04"}}</td>
+        <td class="right">
+          <form method="post" action="/settings/registries/{{.ID}}/delete" class="inline-form" onsubmit="return confirm('Remove credentials for {{.Server}}?')">
+            <button type="submit" class="btn btn-xs btn-danger">Delete</button>
+          </form>
+        </td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+  {{else}}
+    <p class="muted small" style="margin:0;">No private registries saved yet.</p>
+  {{end}}
+</div>
 {{end}}

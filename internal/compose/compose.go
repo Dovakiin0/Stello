@@ -3,6 +3,7 @@ package compose
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,12 +18,19 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+type RegistryAuth struct {
+	Server   string
+	Username string
+	Password string
+}
+
 type DeployOptions struct {
 	Slug           string
 	CommitSHA      string
 	ComposeAbsPath string
 	PullImages     bool
 	Secrets        map[string]string // decrypted KEY=VALUE pairs
+	Registries     []RegistryAuth
 }
 
 type ContainerStatus struct {
@@ -224,6 +232,68 @@ func sanitizedBaseEnv() []string {
 	return env
 }
 
+func NormalizeRegistryServer(server string) string {
+	s := strings.TrimSpace(server)
+	s = strings.TrimPrefix(s, "https://")
+	s = strings.TrimPrefix(s, "http://")
+	s = strings.TrimRight(s, "/")
+	if idx := strings.IndexByte(s, '/'); idx > 0 {
+		s = s[:idx]
+	}
+	switch strings.ToLower(s) {
+	case "", "docker.io", "index.docker.io", "hub.docker.com", "registry-1.docker.io":
+		return "https://index.docker.io/v1/"
+	default:
+		return strings.ToLower(s)
+	}
+}
+
+func writeEphemeralDockerConfig(regs []RegistryAuth) (string, error) {
+	tmpDir, err := os.MkdirTemp("", "stello-docker-*")
+	if err != nil {
+		return "", err
+	}
+	if err := os.Chmod(tmpDir, 0o700); err != nil {
+		_ = os.RemoveAll(tmpDir)
+		return "", err
+	}
+
+	doc := make(map[string]any)
+	baseDir := os.Getenv("DOCKER_CONFIG")
+	if baseDir == "" {
+		if home, herr := os.UserHomeDir(); herr == nil && home != "" {
+			baseDir = filepath.Join(home, ".docker")
+		}
+	}
+	if baseDir != "" {
+		if raw, rerr := os.ReadFile(filepath.Join(baseDir, "config.json")); rerr == nil {
+			_ = json.Unmarshal(raw, &doc)
+		}
+	}
+
+	auths, _ := doc["auths"].(map[string]any)
+	if auths == nil {
+		auths = make(map[string]any)
+	}
+	for _, r := range regs {
+		key := NormalizeRegistryServer(r.Server)
+		tok := base64.StdEncoding.EncodeToString([]byte(r.Username + ":" + r.Password))
+		auths[key] = map[string]string{"auth": tok}
+	}
+	doc["auths"] = auths
+
+	out, err := json.Marshal(doc)
+	if err != nil {
+		_ = os.RemoveAll(tmpDir)
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "config.json"), out, 0o600); err != nil {
+		_ = os.RemoveAll(tmpDir)
+		return "", err
+	}
+	return tmpDir, nil
+}
+
 // Deploy runs `docker compose up -d` with secrets injected strictly via cmd.Env
 // and key-name-only override YAML passed on stdin.
 func Deploy(ctx context.Context, opts DeployOptions, logOut io.Writer) error {
@@ -264,7 +334,17 @@ func Deploy(ctx context.Context, opts DeployOptions, logOut io.Writer) error {
 		"up", "-d", "--remove-orphans", "--pull", pullPolicy,
 	}
 
-	scrubber := NewSecretScrubber(logOut, opts.Secrets)
+	scrubMap := make(map[string]string, len(opts.Secrets)+len(opts.Registries))
+	for k, v := range opts.Secrets {
+		scrubMap[k] = v
+	}
+	for i, reg := range opts.Registries {
+		if reg.Password != "" {
+			scrubMap[fmt.Sprintf("_REG_%d", i)] = reg.Password
+		}
+	}
+
+	scrubber := NewSecretScrubber(logOut, scrubMap)
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Dir = composeDir
 	cmd.Stdin = bytes.NewReader(overrideBytes)
@@ -272,6 +352,20 @@ func Deploy(ctx context.Context, opts DeployOptions, logOut io.Writer) error {
 	cmd.Stderr = scrubber
 
 	env := sanitizedBaseEnv()
+	if len(opts.Registries) > 0 {
+		dockerCfgDir, err := writeEphemeralDockerConfig(opts.Registries)
+		if err != nil {
+			return fmt.Errorf("prepare docker registry config: %w", err)
+		}
+		defer func() { _ = os.RemoveAll(dockerCfgDir) }()
+		filtered := env[:0]
+		for _, kv := range env {
+			if !strings.HasPrefix(kv, "DOCKER_CONFIG=") {
+				filtered = append(filtered, kv)
+			}
+		}
+		env = append(filtered, "DOCKER_CONFIG="+dockerCfgDir)
+	}
 	for k, v := range opts.Secrets {
 		env = append(env, k+"="+v)
 	}

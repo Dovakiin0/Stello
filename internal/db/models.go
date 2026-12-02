@@ -83,3 +83,11 @@ type NotificationChannel struct {
 	Enabled   bool
 	CreatedAt time.Time
 }
+
+type Registry struct {
+	ID          int64
+	Server      string
+	Username    string
+	PasswordEnc string
+	CreatedAt   time.Time
+}

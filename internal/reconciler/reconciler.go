@@ -517,6 +517,7 @@ func (r *Reconciler) runDeploy(ctx context.Context, projectID int64, trig Trigge
 
 	desiredHash, hashErr := r.ComputeProjectHash(p)
 	secrets, secErr := r.DecryptProjectSecrets(p.ID)
+	registries, regErr := r.decryptRegistries()
 	composeAbs, pathErr := git.SafePath(r.RepoDir(p.RepoID), p.ComposePath)
 
 	var deployErr error
@@ -525,6 +526,8 @@ func (r *Reconciler) runDeploy(ctx context.Context, projectID int64, trig Trigge
 		deployErr = hashErr
 	case secErr != nil:
 		deployErr = secErr
+	case regErr != nil:
+		deployErr = regErr
 	case pathErr != nil:
 		deployErr = pathErr
 	default:
@@ -534,6 +537,7 @@ func (r *Reconciler) runDeploy(ctx context.Context, projectID int64, trig Trigge
 			ComposeAbsPath: composeAbs,
 			PullImages:     p.PullImages,
 			Secrets:        secrets,
+			Registries:     registries,
 		}, lw)
 	}
 
@@ -578,6 +582,26 @@ func (r *Reconciler) runDeploy(ctx context.Context, projectID int64, trig Trigge
 		})
 	}
 	return nil
+}
+
+func (r *Reconciler) decryptRegistries() ([]compose.RegistryAuth, error) {
+	rows, err := r.db.ListRegistries()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]compose.RegistryAuth, 0, len(rows))
+	for _, reg := range rows {
+		pass, err := r.vault.Decrypt(reg.PasswordEnc)
+		if err != nil {
+			return nil, fmt.Errorf("decrypt registry %s: %w", reg.Server, err)
+		}
+		out = append(out, compose.RegistryAuth{
+			Server:   reg.Server,
+			Username: reg.Username,
+			Password: pass,
+		})
+	}
+	return out, nil
 }
 
 func shortSHA(sha string) string {

@@ -174,6 +174,8 @@ func (s *Server) routes() {
 
 	uiMux.HandleFunc("POST /projects/{id}/secrets", s.requireAuth(s.handleUpsertSecret))
 	uiMux.HandleFunc("POST /projects/{id}/secrets/bulk", s.requireAuth(s.handleBulkSecrets))
+	uiMux.HandleFunc("GET /api/projects/{id}/secrets/json", s.requireAuth(s.handleSecretsJSONGet))
+	uiMux.HandleFunc("POST /projects/{id}/secrets/json", s.requireAuth(s.handleSecretsJSONSave))
 	uiMux.HandleFunc("POST /projects/{id}/secrets/{secretId}/delete", s.requireAuth(s.handleDeleteSecret))
 	uiMux.HandleFunc("GET /api/projects/{id}/secrets/{secretId}/reveal", s.requireAuth(s.handleRevealSecret))
 
@@ -193,6 +195,8 @@ func (s *Server) routes() {
 
 	uiMux.HandleFunc("GET /settings", s.requireAuth(s.handleSettingsPage))
 	uiMux.HandleFunc("POST /settings/password", s.requireAuth(s.handleChangePassword))
+	uiMux.HandleFunc("POST /settings/registries", s.requireAuth(s.handleSaveRegistry))
+	uiMux.HandleFunc("POST /settings/registries/{id}/delete", s.requireAuth(s.handleDeleteRegistry))
 
 	csrf := http.NewCrossOriginProtection()
 	rootMux := http.NewServeMux()

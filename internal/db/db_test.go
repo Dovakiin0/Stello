@@ -65,6 +65,33 @@ func TestDBLifecycleAndCascades(t *testing.T) {
 		t.Fatalf("FinishDeployment: %v", err)
 	}
 
+	// ReplaceSecrets overwrites all secrets for project
+	if err := d.ReplaceSecrets(proj.ID, []Secret{
+		{Key: "A", ValueEnc: "encA"},
+		{Key: "B", ValueEnc: "encB"},
+	}); err != nil {
+		t.Fatalf("ReplaceSecrets: %v", err)
+	}
+	secrets, err = d.ListSecrets(proj.ID)
+	if err != nil || len(secrets) != 2 || secrets[0].Key != "A" {
+		t.Fatalf("unexpected replaced secrets: %+v err=%v", secrets, err)
+	}
+
+	// Registries CRUD
+	if err := d.UpsertRegistry("ghcr.io", "alice", "enc1"); err != nil {
+		t.Fatalf("UpsertRegistry: %v", err)
+	}
+	if err := d.UpsertRegistry("ghcr.io", "bob", "enc2"); err != nil {
+		t.Fatalf("UpsertRegistry update: %v", err)
+	}
+	regs, err := d.ListRegistries()
+	if err != nil || len(regs) != 1 || regs[0].Username != "bob" {
+		t.Fatalf("ListRegistries: %+v err=%v", regs, err)
+	}
+	if err := d.DeleteRegistry(regs[0].ID); err != nil {
+		t.Fatalf("DeleteRegistry: %v", err)
+	}
+
 	// Deleting repo cascades to project, secrets, and deployments
 	if err := d.DeleteRepository(repo.ID); err != nil {
 		t.Fatalf("DeleteRepository: %v", err)

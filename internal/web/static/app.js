@@ -162,6 +162,100 @@ async function revealSecret(projId, secId, btn) {
   btn.dataset.revealed = "1";
 }
 
+async function copySecret(projId, secId, btn) {
+  try {
+    const res = await fetch(`/api/projects/${projId}/secrets/${secId}/reveal`);
+    if (!res.ok) return;
+    const data = await res.json();
+    await navigator.clipboard?.writeText(data.value);
+    const orig = btn.textContent;
+    btn.textContent = "Copied";
+    setTimeout(() => { btn.textContent = orig; }, 1500);
+  } catch (_) {}
+}
+
+async function setSecretsView(mode, projId) {
+  const tableView = document.getElementById("secrets-table-view");
+  const tableForm = document.getElementById("secrets-table-head-form");
+  const jsonView = document.getElementById("secrets-json-view");
+  const btnTable = document.getElementById("seg-btn-table");
+  const btnJson = document.getElementById("seg-btn-json");
+  if (!tableView || !jsonView) return;
+
+  const isJSON = mode === "json";
+  tableView.classList.toggle("hidden", isJSON);
+  if (tableForm) tableForm.classList.toggle("hidden", isJSON);
+  jsonView.classList.toggle("hidden", !isJSON);
+  if (btnTable) btnTable.classList.toggle("active", !isJSON);
+  if (btnJson) btnJson.classList.toggle("active", isJSON);
+
+  if (isJSON) {
+    const editor = document.getElementById("secrets-json-editor");
+    const status = document.getElementById("json-status");
+    if (editor && editor.dataset.loaded !== "1") {
+      editor.value = "Loading…";
+      try {
+        const res = await fetch(`/api/projects/${projId}/secrets/json`);
+        const data = await res.json();
+        editor.value = JSON.stringify(data, null, 2);
+        editor.dataset.loaded = "1";
+        if (status) { status.textContent = ""; status.className = "small muted"; }
+      } catch (_) {
+        editor.value = "{}";
+      }
+    }
+  }
+}
+
+function formatSecretsJSON() {
+  const editor = document.getElementById("secrets-json-editor");
+  const status = document.getElementById("json-status");
+  if (!editor) return;
+  try {
+    const parsed = JSON.parse(editor.value);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Top-level value must be a JSON object {}");
+    }
+    editor.value = JSON.stringify(parsed, null, 2);
+    if (status) {
+      status.textContent = "Valid JSON.";
+      status.className = "small json-ok";
+    }
+  } catch (err) {
+    if (status) {
+      status.textContent = err.message;
+      status.className = "small json-err";
+    }
+  }
+}
+
+function validateSecretsJSONForm() {
+  const editor = document.getElementById("secrets-json-editor");
+  const status = document.getElementById("json-status");
+  if (!editor) return true;
+  try {
+    const parsed = JSON.parse(editor.value);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Top-level value must be a JSON object {}");
+    }
+    for (const [k, v] of Object.entries(parsed)) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) {
+        throw new Error(`Invalid secret key "${k}"`);
+      }
+      if (v === null || typeof v === "object") {
+        throw new Error(`Value for "${k}" must be a string, number, or boolean`);
+      }
+    }
+    return true;
+  } catch (err) {
+    if (status) {
+      status.textContent = err.message;
+      status.className = "small json-err";
+    }
+    return false;
+  }
+}
+
 async function viewServiceLogs(projId, svc) {
   const box = document.getElementById("svc-logs-box");
   const title = document.getElementById("svc-logs-title");

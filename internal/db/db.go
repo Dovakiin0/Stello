@@ -127,6 +127,14 @@ CREATE TABLE IF NOT EXISTS notification_channels (
 	enabled INTEGER NOT NULL DEFAULT 1,
 	created_at DATETIME NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS registries (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	server TEXT UNIQUE NOT NULL,
+	username TEXT NOT NULL,
+	password_enc TEXT NOT NULL,
+	created_at DATETIME NOT NULL
+);
 `
 	_, err := d.conn.Exec(schema)
 	return err

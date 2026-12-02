@@ -2,6 +2,10 @@ package compose
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -94,5 +98,43 @@ services:
 		if got[i] != want[i] {
 			t.Fatalf("got %v, want %v", got, want)
 		}
+	}
+}
+
+func TestWriteEphemeralDockerConfig(t *testing.T) {
+	t.Setenv("DOCKER_CONFIG", t.TempDir())
+
+	dir, err := writeEphemeralDockerConfig([]RegistryAuth{
+		{Server: "https://ghcr.io/", Username: "octocat", Password: "pat_123"},
+		{Server: "docker.io", Username: "hubuser", Password: "hubpass"},
+	})
+	if err != nil {
+		t.Fatalf("writeEphemeralDockerConfig: %v", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	cfgPath := filepath.Join(dir, "config.json")
+	info, err := os.Stat(cfgPath)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 config.json, err=%v mode=%o", err, info.Mode().Perm())
+	}
+
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed struct {
+		Auths map[string]struct {
+			Auth string `json:"auth"`
+		} `json:"auths"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Auths["ghcr.io"].Auth != base64.StdEncoding.EncodeToString([]byte("octocat:pat_123")) {
+		t.Fatalf("unexpected ghcr auth: %+v", parsed.Auths)
+	}
+	if parsed.Auths["https://index.docker.io/v1/"].Auth != base64.StdEncoding.EncodeToString([]byte("hubuser:hubpass")) {
+		t.Fatalf("unexpected docker.io auth: %+v", parsed.Auths)
 	}
 }

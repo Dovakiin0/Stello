@@ -60,6 +60,16 @@ sudo systemctl status stello
 sudo journalctl -u stello -f
 ```
 
+### Auto-Update (systemd)
+
+Downloads the latest release binary from GitHub Releases, verifies its SHA-256 checksum, restarts `stello.service`, and automatically rolls back if startup fails (preserving `/var/lib/stello` and `/etc/stello`):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/refs/heads/master/deploy/update.sh | sudo bash
+```
+
+Optional flags: `--version v0.2.0` to pin a version, `--force` to reinstall.
+
 ### Clean Uninstall (systemd)
 
 Removes the `stello` systemd unit, `/usr/local/bin/stello`, `/etc/stello`, `/var/lib/stello`, and the `stello` system user (deployed application containers are left untouched):
@@ -109,6 +119,10 @@ docker run -d \
 ```
 
 Open `http://<server-ip>:8080` to create your admin account, connect your infra repo, and configure any required secrets.
+
+### Private Container Registries (GHCR / Docker Hub / GitLab)
+
+To pull private images in your Compose stacks, open **Settings → Container registries** in the Stello dashboard and save your registry credentials (for example `ghcr.io` with your GitHub username and a PAT with `read:packages` scope). Credentials are encrypted with AES-256-GCM in SQLite and injected via an ephemeral `DOCKER_CONFIG` directory during deploys.
 
 ---
 

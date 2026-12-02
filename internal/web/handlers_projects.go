@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -207,6 +208,89 @@ func (s *Server) handleRevealSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"key": sec.Key, "value": val})
+}
+
+func (s *Server) handleSecretsJSONGet(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r, "id")
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid project id"})
+		return
+	}
+	if _, err := s.db.GetProject(id); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "project not found"})
+		return
+	}
+	secrets, err := s.reconciler.DecryptProjectSecrets(id)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, secrets)
+}
+
+func (s *Server) handleSecretsJSONSave(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r, "id")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if _, err := s.db.GetProject(id); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	raw := strings.TrimSpace(r.FormValue("json_text"))
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "err", "Invalid JSON object: must be { \"KEY\": \"value\" }.")
+		return
+	}
+
+	items := make([]db.Secret, 0, len(obj))
+	for k, v := range obj {
+		if !secretKeyRe.MatchString(k) {
+			s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "err", fmt.Sprintf("Invalid secret key %q (must match [A-Za-z_][A-Za-z0-9_]*).", k))
+			return
+		}
+		var strVal string
+		switch val := v.(type) {
+		case string:
+			strVal = val
+		case json.Number:
+			strVal = val.String()
+		case bool:
+			if val {
+				strVal = "true"
+			} else {
+				strVal = "false"
+			}
+		default:
+			s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "err", fmt.Sprintf("Secret %q must be a string, number, or boolean.", k))
+			return
+		}
+		enc, err := s.vault.Encrypt(strVal)
+		if err != nil {
+			s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "err", "Encryption failed.")
+			return
+		}
+		items = append(items, db.Secret{Key: k, ValueEnc: enc})
+	}
+
+	if err := s.db.ReplaceSecrets(id, items); err != nil {
+		s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "err", err.Error())
+		return
+	}
+
+	deployNow := r.FormValue("redeploy") == "on"
+	_ = s.reconciler.OnSecretsChanged(r.Context(), id, fmt.Sprintf("JSON updated (%d keys)", len(items)), deployNow)
+	msg := fmt.Sprintf("Saved %d secret(s) from JSON.", len(items))
+	if deployNow {
+		msg += " Redeploy queued."
+	}
+	s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "ok", msg)
 }
 
 func parseEnvBlock(raw string) (map[string]string, error) {

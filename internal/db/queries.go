@@ -388,6 +388,32 @@ func (d *DB) DeleteSecret(projectID, secretID int64) error {
 	return err
 }
 
+func (d *DB) ReplaceSecrets(projectID int64, items []Secret) error {
+	tx, err := d.conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`DELETE FROM secrets WHERE project_id = ?`, projectID); err != nil {
+		return err
+	}
+	if len(items) > 0 {
+		now := time.Now().UTC()
+		stmt, err := tx.Prepare(`INSERT INTO secrets (project_id, key, value_enc, updated_at) VALUES (?, ?, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, item := range items {
+			if _, err := stmt.Exec(projectID, item.Key, item.ValueEnc, now); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
 // --- Deployments ---
 
 func (d *DB) CreateDeployment(dep *Deployment) (int64, error) {
@@ -526,6 +552,41 @@ func (d *DB) ToggleNotificationChannel(id int64) error {
 
 func (d *DB) DeleteNotificationChannel(id int64) error {
 	_, err := d.conn.Exec(`DELETE FROM notification_channels WHERE id = ?`, id)
+	return err
+}
+
+// --- Registries ---
+
+func (d *DB) UpsertRegistry(server, username, passwordEnc string) error {
+	_, err := d.conn.Exec(`
+		INSERT INTO registries (server, username, password_enc, created_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(server) DO UPDATE SET username = excluded.username, password_enc = excluded.password_enc`,
+		server, username, passwordEnc, time.Now().UTC(),
+	)
+	return err
+}
+
+func (d *DB) ListRegistries() ([]Registry, error) {
+	rows, err := d.conn.Query(`SELECT id, server, username, password_enc, created_at FROM registries ORDER BY server ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Registry
+	for rows.Next() {
+		var r Registry
+		if err := rows.Scan(&r.ID, &r.Server, &r.Username, &r.PasswordEnc, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) DeleteRegistry(id int64) error {
+	_, err := d.conn.Exec(`DELETE FROM registries WHERE id = ?`, id)
 	return err
 }
 
