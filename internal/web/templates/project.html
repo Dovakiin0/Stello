@@ -69,7 +69,11 @@
   <div id="svc-logs-box" class="card hidden" style="margin-top:16px;">
     <div class="modal-head">
       <h3 id="svc-logs-title">Container logs</h3>
-      <button type="button" class="btn btn-xs btn-ghost" onclick="document.getElementById('svc-logs-box').classList.add('hidden')">Close</button>
+      <div class="actions">
+        <button type="button" class="btn btn-xs btn-secondary" onclick="refreshServiceLogs()">Refresh</button>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="copyElementText('svc-logs-pre', this)">Copy</button>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="document.getElementById('svc-logs-box').classList.add('hidden')">Close</button>
+      </div>
     </div>
     <pre id="svc-logs-pre" class="terminal"></pre>
   </div>
@@ -120,6 +124,16 @@
 
   <div id="secrets-table-view" class="card">
     {{if .Secrets}}
+    <div class="secrets-filter-bar">
+      <div class="search-wrap">
+        <svg class="search-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+        </svg>
+        <input type="text" id="secret-search" role="searchbox" class="search-input" placeholder="Filter secrets by key…" autocomplete="off" aria-label="Filter secrets by key" oninput="filterSecretsTable()">
+        <button type="button" id="secret-search-clear" class="search-clear hidden" aria-label="Clear secret filter" onclick="clearSecretSearch()">✕</button>
+      </div>
+      <span id="secret-filter-count" class="muted small mono"></span>
+    </div>
     <div class="table-wrap">
       <table class="table secrets-table">
         <colgroup>
@@ -138,7 +152,7 @@
         </thead>
         <tbody>
           {{range .Secrets}}
-          <tr>
+          <tr data-secret-key="{{.Key}}">
             <td class="mono cell-key" title="{{.Key}}">{{.Key}}</td>
             <td><div class="secret-val-box mono" id="sec-val-{{.ID}}">••••••••••••</div></td>
             <td class="muted small">{{.UpdatedAt.Local.Format "2006-01-02 15:04"}}</td>
@@ -220,7 +234,10 @@
             <h3>Deployment #{{.ActiveDep.ID}}</h3>
             <p class="muted small">{{.ActiveDep.TriggerType}} {{if .ActiveDep.TriggerDetail}}— {{.ActiveDep.TriggerDetail}}{{end}}</p>
           </div>
-          <span id="dep-live-pill" class="pill pill-{{if eq .ActiveDep.Status "succeeded"}}healthy{{else if eq .ActiveDep.Status "running"}}syncing{{else}}failed{{end}}">{{.ActiveDep.Status}}</span>
+          <div class="actions">
+            <button type="button" class="btn btn-xs btn-ghost" onclick="copyElementText('deploy-log-term', this)">Copy</button>
+            <span id="dep-live-pill" class="pill pill-{{if eq .ActiveDep.Status "succeeded"}}healthy{{else if eq .ActiveDep.Status "running"}}syncing{{else}}failed{{end}}">{{.ActiveDep.Status}}</span>
+          </div>
         </div>
         {{if eq .ActiveDep.Status "running"}}
           <pre id="deploy-log-term" class="terminal" data-sse-url="/projects/{{.Project.ID}}/deployments/{{.ActiveDep.ID}}/stream">Connecting to live stream…</pre>
@@ -238,10 +255,13 @@
   <div class="card">
     <div class="modal-head">
       <h3>{{.Project.ComposePath}}</h3>
-      {{if .ComposeServices}}<span class="muted small">Services: {{range $i, $s := .ComposeServices}}{{if $i}}, {{end}}<code>{{$s}}</code>{{end}}</span>{{end}}
+      <div class="actions">
+        {{if .ComposeServices}}<span class="muted small">Services: {{range $i, $s := .ComposeServices}}{{if $i}}, {{end}}<code>{{$s}}</code>{{end}}</span>{{end}}
+        {{if .ComposeYAML}}<button type="button" class="btn btn-xs btn-ghost" onclick="copyElementText('compose-yaml-pre', this)">Copy</button>{{end}}
+      </div>
     </div>
     {{if .ComposeYAML}}
-      <pre class="terminal">{{.ComposeYAML}}</pre>
+      <pre id="compose-yaml-pre" class="terminal">{{.ComposeYAML}}</pre>
     {{else}}
       <p class="muted">Compose file not found in local repo clone yet. Try syncing the repository.</p>
     {{end}}

@@ -70,8 +70,17 @@ func (s *Server) handleSaveRepo(w http.ResponseWriter, r *http.Request) {
 	authSecret := r.FormValue("auth_secret")
 	whSecret := strings.TrimSpace(r.FormValue("webhook_secret"))
 	pollSec, _ := strconv.Atoi(r.FormValue("poll_interval_sec"))
-	if pollSec < 0 {
+	switch strings.TrimSpace(r.FormValue("sync_mode")) {
+	case "webhook":
 		pollSec = 0
+	case "polling":
+		if pollSec <= 0 {
+			pollSec = 60
+		}
+	default:
+		if pollSec < 0 {
+			pollSec = 0
+		}
 	}
 	if name == "" || url == "" {
 		s.redirectWithFlash(w, r, "/repo", "err", "Repository name and URL are required.")
@@ -172,6 +181,36 @@ func (s *Server) handleSaveRepo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.redirectWithFlash(w, r, "/repo", "ok", "Infra repository updated.")
+}
+
+func (s *Server) handleRepoSyncMode(w http.ResponseWriter, r *http.Request) {
+	repo, err := s.db.GetPrimaryRepository()
+	if err != nil {
+		s.redirectWithFlash(w, r, "/repo", "err", "No repository configured.")
+		return
+	}
+	mode := strings.TrimSpace(r.FormValue("mode"))
+	var msg string
+	switch mode {
+	case "webhook":
+		repo.PollIntervalSec = 0
+		msg = "Switched to Webhook mode — background polling disabled."
+	case "polling":
+		pollSec, _ := strconv.Atoi(r.FormValue("poll_interval_sec"))
+		if pollSec <= 0 {
+			pollSec = 60
+		}
+		repo.PollIntervalSec = pollSec
+		msg = fmt.Sprintf("Switched to Polling mode (every %ds).", pollSec)
+	default:
+		s.redirectWithFlash(w, r, "/repo", "err", "Invalid sync mode.")
+		return
+	}
+	if err := s.db.UpdateRepository(repo); err != nil {
+		s.redirectWithFlash(w, r, "/repo", "err", "Failed to update sync mode: "+err.Error())
+		return
+	}
+	s.redirectWithFlash(w, r, "/repo", "ok", msg)
 }
 
 func (s *Server) handleDeleteRepo(w http.ResponseWriter, r *http.Request) {

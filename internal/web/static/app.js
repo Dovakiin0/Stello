@@ -61,14 +61,155 @@ function toggleWebhookSecret(btn) {
   }
 }
 
+let appStatusFilter = "all";
+
+function filterApps() {
+  const grid = document.getElementById("app-grid");
+  if (!grid) return;
+
+  const input = document.getElementById("app-search");
+  const clearBtn = document.getElementById("app-search-clear");
+  const kbd = document.getElementById("app-search-kbd");
+  const sortSel = document.getElementById("app-sort");
+  const countEl = document.getElementById("app-filter-count");
+  const emptyEl = document.getElementById("app-empty-filter");
+
+  const query = (input?.value || "").trim().toLowerCase();
+  if (clearBtn) clearBtn.classList.toggle("hidden", query === "");
+  if (kbd) kbd.classList.toggle("hidden", query !== "");
+
+  const cards = Array.from(grid.querySelectorAll(".app-card"));
+  const sortMode = sortSel?.value || "name";
+  const rank = { failed: 0, out_of_sync: 1, syncing: 2, synced: 3 };
+
+  cards.sort((a, b) => {
+    const an = a.dataset.name || "";
+    const bn = b.dataset.name || "";
+    if (sortMode === "attention") {
+      const ra = rank[a.dataset.status] ?? 4;
+      const rb = rank[b.dataset.status] ?? 4;
+      if (ra !== rb) return ra - rb;
+    } else if (sortMode === "synced") {
+      const sa = Number(a.dataset.synced || 0);
+      const sb = Number(b.dataset.synced || 0);
+      if (sa !== sb) return sb - sa;
+    }
+    return an.localeCompare(bn, undefined, { sensitivity: "base" });
+  });
+
+  let visible = 0;
+  for (const card of cards) {
+    grid.appendChild(card);
+    const hay = (card.dataset.search || "").toLowerCase();
+    const st = card.dataset.status || "";
+    const match = (query === "" || hay.includes(query)) && (appStatusFilter === "all" || st === appStatusFilter);
+    card.classList.toggle("hidden", !match);
+    if (match) visible++;
+  }
+
+  const filtered = query !== "" || appStatusFilter !== "all";
+  if (countEl) {
+    countEl.textContent = filtered ? `${visible} / ${cards.length}` : "";
+  }
+  if (emptyEl) {
+    emptyEl.classList.toggle("hidden", visible > 0 || cards.length === 0);
+  }
+}
+
+function setAppStatusFilter(status) {
+  appStatusFilter = status || "all";
+  document.querySelectorAll(".filter-pill").forEach((pill) => {
+    pill.classList.toggle("active", pill.dataset.statusFilter === appStatusFilter);
+  });
+  filterApps();
+}
+
+function clearAppSearch() {
+  const input = document.getElementById("app-search");
+  if (!input) return;
+  input.value = "";
+  input.focus();
+  filterApps();
+}
+
+function resetAppFilters() {
+  const input = document.getElementById("app-search");
+  const sortSel = document.getElementById("app-sort");
+  if (input) input.value = "";
+  if (sortSel) sortSel.value = "name";
+  setAppStatusFilter("all");
+}
+
+function filterSecretsTable() {
+  const input = document.getElementById("secret-search");
+  const clearBtn = document.getElementById("secret-search-clear");
+  const countEl = document.getElementById("secret-filter-count");
+  const rows = Array.from(document.querySelectorAll("#secrets-table-view tbody tr[data-secret-key]"));
+  if (!input || rows.length === 0) return;
+
+  const query = input.value.trim().toLowerCase();
+  if (clearBtn) clearBtn.classList.toggle("hidden", query === "");
+
+  let visible = 0;
+  for (const row of rows) {
+    const key = (row.dataset.secretKey || "").toLowerCase();
+    const match = query === "" || key.includes(query);
+    row.classList.toggle("hidden", !match);
+    if (match) visible++;
+  }
+  if (countEl) {
+    countEl.textContent = query ? `${visible} / ${rows.length}` : "";
+  }
+}
+
+function clearSecretSearch() {
+  const input = document.getElementById("secret-search");
+  if (!input) return;
+  input.value = "";
+  input.focus();
+  filterSecretsTable();
+}
+
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") closeMobileSidebar();
+  if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    const ae = document.activeElement;
+    const tag = ae?.tagName;
+    if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT" && !ae?.isContentEditable) {
+      const target = document.getElementById("app-search") || document.getElementById("secret-search");
+      if (target) {
+        e.preventDefault();
+        target.focus();
+        target.select?.();
+      }
+    }
+    return;
+  }
+  if (e.key === "Escape") {
+    const ae = document.activeElement;
+    if (ae?.id === "app-search") {
+      if (ae.value) clearAppSearch();
+      else ae.blur();
+      return;
+    }
+    if (ae?.id === "secret-search") {
+      if (ae.value) clearSecretSearch();
+      else ae.blur();
+      return;
+    }
+    closeMobileSidebar();
+  }
 });
 
 document.addEventListener("DOMContentLoaded", () => {
   const btn = document.getElementById("sidebar-toggle");
   if (btn) {
     btn.setAttribute("aria-expanded", document.documentElement.dataset.sidebar === "collapsed" ? "false" : "true");
+  }
+
+  const appSearch = document.getElementById("app-search");
+  if (appSearch) {
+    appSearch.addEventListener("input", filterApps);
+    filterApps();
   }
 
   const guide = document.getElementById("secrets-guide");
@@ -88,6 +229,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const res = await fetch("/api/projects/health");
         if (!res.ok) return;
         const data = await res.json();
+        let statusChanged = false;
         for (const [id, info] of Object.entries(data)) {
           const card = grid.querySelector(`[data-project-id="${id}"]`);
           if (!card) continue;
@@ -102,6 +244,13 @@ document.addEventListener("DOMContentLoaded", () => {
             const labels = { synced: "Synced", out_of_sync: "OutOfSync", syncing: "Syncing", failed: "Failed" };
             sp.textContent = labels[info.sync_status] || info.sync_status;
           }
+          if (card.dataset.status !== info.sync_status) {
+            card.dataset.status = info.sync_status;
+            statusChanged = true;
+          }
+        }
+        if (statusChanged || document.getElementById("app-sort")?.value === "attention") {
+          filterApps();
         }
       } catch (_) {}
     };
@@ -137,6 +286,14 @@ function toggleRepoAuth(sel, targetId) {
   const el = document.getElementById(targetId);
   if (!el) return;
   el.classList.toggle("hidden", sel.value === "none");
+}
+
+function toggleRepoSyncMode(mode, prefix) {
+  const pollEl = document.getElementById(`${prefix}-poll-wrap`);
+  const whEl = document.getElementById(`${prefix}-wh-wrap`);
+  const isWebhook = mode === "webhook";
+  if (pollEl) pollEl.classList.toggle("hidden", isWebhook);
+  if (whEl) whEl.classList.toggle("hidden", !isWebhook);
 }
 
 function switchNotifyFields(val) {
@@ -252,7 +409,10 @@ function validateSecretsJSONForm() {
   }
 }
 
+let activeLogTarget = null;
+
 async function viewServiceLogs(projId, svc) {
+  activeLogTarget = { projId, svc };
   const box = document.getElementById("svc-logs-box");
   const title = document.getElementById("svc-logs-title");
   const pre = document.getElementById("svc-logs-pre");
@@ -267,6 +427,18 @@ async function viewServiceLogs(projId, svc) {
   } catch (err) {
     pre.textContent = "Failed to load logs.";
   }
+}
+
+function refreshServiceLogs() {
+  if (activeLogTarget) {
+    viewServiceLogs(activeLogTarget.projId, activeLogTarget.svc);
+  }
+}
+
+function copyElementText(id, btn) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  copyText(el.textContent || "", btn);
 }
 
 function copyText(text, btn) {

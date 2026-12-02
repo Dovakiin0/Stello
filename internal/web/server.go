@@ -200,6 +200,7 @@ func (s *Server) routes() {
 
 	uiMux.HandleFunc("GET /repo", s.requireAuth(s.handleRepoPage))
 	uiMux.HandleFunc("POST /repo", s.requireAuth(s.handleSaveRepo))
+	uiMux.HandleFunc("POST /repo/sync-mode", s.requireAuth(s.handleRepoSyncMode))
 	uiMux.HandleFunc("POST /repo/sync", s.requireAuth(s.handleSyncRepo))
 	uiMux.HandleFunc("POST /repo/delete", s.requireAuth(s.handleDeleteRepo))
 	uiMux.HandleFunc("GET /repos", s.requireAuth(func(w http.ResponseWriter, r *http.Request) {

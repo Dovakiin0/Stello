@@ -59,16 +59,23 @@
               <option value="ssh">SSH deploy key</option>
             </select>
           </label>
-          <label class="field">
-            <span>Poll interval (seconds, 0 = webhook only)</span>
-            <input type="number" name="poll_interval_sec" min="0" value="60">
-          </label>
+          <div class="field">
+            <span>Sync trigger</span>
+            <div class="mode-switch">
+              <label class="mode-radio"><input type="radio" name="sync_mode" value="webhook" onchange="toggleRepoSyncMode(this.value, 'dash')"><span class="mode-opt">Webhook</span></label>
+              <label class="mode-radio"><input type="radio" name="sync_mode" value="polling" checked onchange="toggleRepoSyncMode(this.value, 'dash')"><span class="mode-opt">Polling</span></label>
+            </div>
+          </div>
         </div>
+        <label class="field" id="dash-poll-wrap">
+          <span>Poll interval (seconds)</span>
+          <input type="number" name="poll_interval_sec" min="5" value="60">
+        </label>
         <label class="field hidden" id="dash-repo-auth-wrap">
           <span>Token or private SSH key (encrypted at rest)</span>
           <textarea name="auth_secret" rows="3" class="mono" placeholder="ghp_... or -----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
         </label>
-        <label class="field">
+        <label class="field hidden" id="dash-wh-wrap">
           <span>Webhook secret (optional — auto-generated if blank)</span>
           <input type="text" name="webhook_secret" class="mono" placeholder="Leave blank to auto-generate">
         </label>
@@ -176,9 +183,37 @@
   {{end}}
 
   {{if .Projects}}
-  <div class="app-grid" data-health-poll="true">
+  <div class="apps-toolbar">
+    <div class="search-wrap">
+      <svg class="search-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+      </svg>
+      <input type="text" id="app-search" role="searchbox" class="search-input" placeholder="Search applications by name, slug, or path…" autocomplete="off" aria-label="Search applications">
+      <button type="button" id="app-search-clear" class="search-clear hidden" aria-label="Clear search" onclick="clearAppSearch()">✕</button>
+      <kbd class="search-kbd" id="app-search-kbd" aria-hidden="true">/</kbd>
+    </div>
+    <div class="filter-pills" role="group" aria-label="Filter by status">
+      <button type="button" class="filter-pill active" data-status-filter="all" onclick="setAppStatusFilter('all')">All</button>
+      <button type="button" class="filter-pill" data-status-filter="synced" onclick="setAppStatusFilter('synced')">Synced</button>
+      <button type="button" class="filter-pill" data-status-filter="out_of_sync" onclick="setAppStatusFilter('out_of_sync')">OutOfSync</button>
+      <button type="button" class="filter-pill" data-status-filter="failed" onclick="setAppStatusFilter('failed')">Failed</button>
+    </div>
+    <select id="app-sort" class="sort-select" aria-label="Sort applications" onchange="filterApps()">
+      <option value="name">Sort: Name (A–Z)</option>
+      <option value="attention">Sort: Attention first</option>
+      <option value="synced">Sort: Recently synced</option>
+    </select>
+    <span id="app-filter-count" class="muted small mono"></span>
+  </div>
+
+  <div id="app-grid" class="app-grid" data-health-poll="true">
     {{range .Projects}}
-    <div class="card app-card" data-project-id="{{.ID}}">
+    <div class="card app-card"
+         data-project-id="{{.ID}}"
+         data-search="{{.Name}} {{.Slug}} {{.ComposePath}} {{.WatchDir}}"
+         data-status="{{.SyncStatus}}"
+         data-name="{{.Name}}"
+         data-synced="{{if .LastSyncedAt}}{{.LastSyncedAt.Unix}}{{else}}0{{end}}">
       <div class="app-card-top">
         <div>
           <a href="/projects/{{.ID}}" class="app-title">{{.Name}}</a>
@@ -219,6 +254,11 @@
       </div>
     </div>
     {{end}}
+  </div>
+  <div id="app-empty-filter" class="card empty-state hidden">
+    <h2>No matching applications</h2>
+    <p class="muted">No applications match your current search or status filter.</p>
+    <button type="button" class="btn btn-secondary btn-sm" style="margin-top:8px;" onclick="resetAppFilters()">Reset filters</button>
   </div>
   {{else}}
   <div class="card empty-state">

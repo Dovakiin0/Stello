@@ -28,7 +28,19 @@
 
     <div class="repo-details">
       <div><span class="meta-k">HEAD</span> <span class="mono">{{shortSHA .Repo.LastCommitSHA}}</span> {{if .Repo.LastCommitMsg}}<span class="muted small">— {{.Repo.LastCommitMsg}}</span>{{end}}</div>
-      <div><span class="meta-k">Polling</span> <span>{{if gt .Repo.PollIntervalSec 0}}every {{.Repo.PollIntervalSec}}s{{else}}disabled (webhook only){{end}}</span> · <span class="muted small">last checked {{timeAgo .Repo.LastPolledAt}}</span></div>
+      <div class="sync-mode-row">
+        <span class="meta-k">Sync mode</span>
+        <form method="post" action="/repo/sync-mode" class="mode-switch" aria-label="Repository sync mode">
+          <button type="submit" name="mode" value="webhook" class="mode-opt {{if eq .Repo.PollIntervalSec 0}}active{{end}}">Webhook</button>
+          <button type="submit" name="mode" value="polling" class="mode-opt {{if gt .Repo.PollIntervalSec 0}}active{{end}}">Polling</button>
+        </form>
+        {{if gt .Repo.PollIntervalSec 0}}
+          <span class="muted small">every {{.Repo.PollIntervalSec}}s · last checked {{timeAgo .Repo.LastPolledAt}}</span>
+        {{else}}
+          <span class="muted small">background polling off · triggered on Git push</span>
+        {{end}}
+      </div>
+      {{if eq .Repo.PollIntervalSec 0}}
       <div class="webhook-row">
         <span class="meta-k">Webhook URL</span>
         <code class="copy-code">{{.Repo.WebhookURL}}</code>
@@ -38,6 +50,7 @@
         <button type="button" class="btn btn-xs btn-ghost" onclick="toggleWebhookSecret(this)">Reveal</button>
         <button type="button" class="btn btn-xs btn-ghost" onclick="copyText('{{.Repo.WebhookSecret}}', this)">Copy</button>
       </div>
+      {{end}}
     </div>
 
     {{if .Repo.LastError}}
@@ -77,13 +90,23 @@
             <option value="ssh" {{if eq .Repo.AuthType "ssh"}}selected{{end}}>SSH deploy key</option>
           </select>
         </label>
-        <label class="field"><span>Poll interval (seconds, 0 = off)</span><input type="number" name="poll_interval_sec" min="0" value="{{.Repo.PollIntervalSec}}"></label>
+        <div class="field">
+          <span>Sync trigger</span>
+          <div class="mode-switch">
+            <label class="mode-radio"><input type="radio" name="sync_mode" value="webhook" {{if eq .Repo.PollIntervalSec 0}}checked{{end}} onchange="toggleRepoSyncMode(this.value, 'edit')"><span class="mode-opt">Webhook</span></label>
+            <label class="mode-radio"><input type="radio" name="sync_mode" value="polling" {{if gt .Repo.PollIntervalSec 0}}checked{{end}} onchange="toggleRepoSyncMode(this.value, 'edit')"><span class="mode-opt">Polling</span></label>
+          </div>
+        </div>
       </div>
+      <label class="field {{if eq .Repo.PollIntervalSec 0}}hidden{{end}}" id="edit-poll-wrap">
+        <span>Poll interval (seconds)</span>
+        <input type="number" name="poll_interval_sec" min="5" value="{{if gt .Repo.PollIntervalSec 0}}{{.Repo.PollIntervalSec}}{{else}}60{{end}}">
+      </label>
       <label class="field {{if eq .Repo.AuthType "none"}}hidden{{end}}" id="edit-repo-auth-wrap">
         <span>Replace auth secret (leave blank to keep current)</span>
         <textarea name="auth_secret" rows="3" class="mono" placeholder="PAT or SSH private key"></textarea>
       </label>
-      <label class="field"><span>Replace webhook secret (leave blank to keep current)</span><input type="text" name="webhook_secret" class="mono"></label>
+      <label class="field {{if gt .Repo.PollIntervalSec 0}}hidden{{end}}" id="edit-wh-wrap"><span>Replace webhook secret (leave blank to keep current)</span><input type="text" name="webhook_secret" class="mono"></label>
       <div class="modal-foot">
         <button type="button" class="btn btn-ghost" onclick="closeModal('edit-repo-modal')">Cancel</button>
         <button type="submit" class="btn btn-primary">Save changes</button>
@@ -110,13 +133,20 @@
             <option value="ssh">SSH deploy key</option>
           </select>
         </label>
-        <label class="field"><span>Poll interval (seconds, 0 = webhook only)</span><input type="number" name="poll_interval_sec" min="0" value="60"></label>
+        <div class="field">
+          <span>Sync trigger</span>
+          <div class="mode-switch">
+            <label class="mode-radio"><input type="radio" name="sync_mode" value="webhook" onchange="toggleRepoSyncMode(this.value, 'new')"><span class="mode-opt">Webhook</span></label>
+            <label class="mode-radio"><input type="radio" name="sync_mode" value="polling" checked onchange="toggleRepoSyncMode(this.value, 'new')"><span class="mode-opt">Polling</span></label>
+          </div>
+        </div>
       </div>
+      <label class="field" id="new-poll-wrap"><span>Poll interval (seconds)</span><input type="number" name="poll_interval_sec" min="5" value="60"></label>
       <label class="field hidden" id="new-repo-auth-wrap">
         <span>Token or private SSH key (encrypted at rest)</span>
         <textarea name="auth_secret" rows="4" class="mono" placeholder="ghp_... or -----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
       </label>
-      <label class="field">
+      <label class="field hidden" id="new-wh-wrap">
         <span>Webhook secret (optional — auto-generated if blank)</span>
         <input type="text" name="webhook_secret" class="mono" placeholder="Leave blank to auto-generate">
       </label>
