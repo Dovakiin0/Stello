@@ -29,14 +29,18 @@ const sessionCookieName = "stello_session"
 const flashCookieName = "stello_flash"
 
 type Server struct {
-	cfg        config.Config
-	db         *db.DB
-	vault      *crypto.Vault
-	reconciler *reconciler.Reconciler
-	notifier   *notify.Notifier
-	pages      map[string]*template.Template
-	handler    http.Handler
-	assetVer   string
+	cfg            config.Config
+	db             *db.DB
+	vault          *crypto.Vault
+	reconciler     *reconciler.Reconciler
+	notifier       *notify.Notifier
+	pages          map[string]*template.Template
+	handler        http.Handler
+	assetVer       string
+	loginLimiter   *rateLimiter
+	webhookLimiter *rateLimiter
+	webhookReplays *replayCache
+	authSem        chan struct{}
 }
 
 type Flash struct {
@@ -125,13 +129,17 @@ func NewServer(cfg config.Config, d *db.DB, v *crypto.Vault, rec *reconciler.Rec
 	}
 
 	s := &Server{
-		cfg:        cfg,
-		db:         d,
-		vault:      v,
-		reconciler: rec,
-		notifier:   not,
-		pages:      pages,
-		assetVer:   computeAssetVersion(),
+		cfg:            cfg,
+		db:             d,
+		vault:          v,
+		reconciler:     rec,
+		notifier:       not,
+		pages:          pages,
+		assetVer:       computeAssetVersion(),
+		loginLimiter:   newRateLimiter(8, 5*time.Minute),
+		webhookLimiter: newRateLimiter(60, time.Minute),
+		webhookReplays: newReplayCache(10*time.Minute, 4096),
+		authSem:        make(chan struct{}, 4),
 	}
 	s.routes()
 	return s, nil
@@ -224,7 +232,7 @@ func (s *Server) routes() {
 	rootMux.HandleFunc("POST /webhooks/git", s.handleGitWebhook)
 	rootMux.HandleFunc("POST /webhooks/git/{id}", s.handleGitWebhook)
 	rootMux.Handle("/", csrf.Handler(uiMux))
-	s.handler = rootMux
+	s.handler = securityHeaders(rootMux)
 }
 
 func (s *Server) withShellData(r *http.Request, nav, title string, extra map[string]any) map[string]any {
@@ -247,6 +255,10 @@ func (s *Server) withShellData(r *http.Request, nav, title string, extra map[str
 }
 
 func (s *Server) render(w http.ResponseWriter, r *http.Request, page string, data map[string]any) {
+	s.renderStatus(w, r, http.StatusOK, page, data)
+}
+
+func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, status int, page string, data map[string]any) {
 	tmpl, ok := s.pages[page]
 	if !ok {
 		http.Error(w, "template not found", http.StatusInternalServerError)
@@ -256,16 +268,19 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, page string, dat
 		data = map[string]any{}
 	}
 	data["AssetVer"] = s.assetVer
-	if flash := s.popFlash(w, r); flash != nil {
-		data["Flash"] = flash
+	if _, hasFlash := data["Flash"]; !hasFlash {
+		if flash := s.popFlash(w, r); flash != nil {
+			data["Flash"] = flash
+		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
 	if err := tmpl.ExecuteTemplate(w, "layout.html", data); err != nil {
 		log.Printf("template %s execute: %v", page, err)
 	}
 }
 
-func (s *Server) setFlash(w http.ResponseWriter, kind, text string) {
+func (s *Server) setFlash(w http.ResponseWriter, r *http.Request, kind, text string) {
 	b, _ := json.Marshal(Flash{Kind: kind, Text: text})
 	http.SetCookie(w, &http.Cookie{
 		Name:     flashCookieName,
@@ -274,6 +289,7 @@ func (s *Server) setFlash(w http.ResponseWriter, kind, text string) {
 		MaxAge:   30,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
+		Secure:   s.isHTTPS(r),
 	})
 }
 
@@ -282,7 +298,15 @@ func (s *Server) popFlash(w http.ResponseWriter, r *http.Request) *Flash {
 	if err != nil || c.Value == "" {
 		return nil
 	}
-	http.SetCookie(w, &http.Cookie{Name: flashCookieName, Value: "", Path: "/", MaxAge: -1})
+	http.SetCookie(w, &http.Cookie{
+		Name:     flashCookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   s.isHTTPS(r),
+	})
 	raw, err := base64.RawURLEncoding.DecodeString(c.Value)
 	if err != nil {
 		return nil
@@ -295,7 +319,7 @@ func (s *Server) popFlash(w http.ResponseWriter, r *http.Request) *Flash {
 }
 
 func (s *Server) redirectWithFlash(w http.ResponseWriter, r *http.Request, target, kind, msg string) {
-	s.setFlash(w, kind, msg)
+	s.setFlash(w, r, kind, msg)
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
@@ -358,7 +382,7 @@ func (s *Server) webhookBaseURL(r *http.Request) string {
 		return s.cfg.BaseURL
 	}
 	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+	if s.isHTTPS(r) {
 		scheme = "https"
 	}
 	return scheme + "://" + r.Host

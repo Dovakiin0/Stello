@@ -12,21 +12,24 @@ type Config struct {
 	DataDir     string
 	BaseURL     string
 	MasterKey   string
+	TrustProxy  bool
 	ShowVersion bool
 }
 
 func Load(args []string) (Config, error) {
 	cfg := Config{
-		Addr:      envOr("STELLO_ADDR", ":8080"),
-		DataDir:   envOr("STELLO_DATA_DIR", "./data"),
-		BaseURL:   strings.TrimRight(os.Getenv("STELLO_BASE_URL"), "/"),
-		MasterKey: strings.TrimSpace(os.Getenv("STELLO_MASTER_KEY")),
+		Addr:       envOr("STELLO_ADDR", "127.0.0.1:8080"),
+		DataDir:    envOr("STELLO_DATA_DIR", "./data"),
+		BaseURL:    strings.TrimRight(os.Getenv("STELLO_BASE_URL"), "/"),
+		MasterKey:  strings.TrimSpace(os.Getenv("STELLO_MASTER_KEY")),
+		TrustProxy: envBool("STELLO_TRUST_PROXY", false),
 	}
 
 	fs := flag.NewFlagSet("stello", flag.ContinueOnError)
 	fs.StringVar(&cfg.Addr, "addr", cfg.Addr, "HTTP listen address")
 	fs.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "Data directory for SQLite, master key, and cloned repos")
 	fs.StringVar(&cfg.BaseURL, "base-url", cfg.BaseURL, "Public base URL for webhook links")
+	fs.BoolVar(&cfg.TrustProxy, "trust-proxy", cfg.TrustProxy, "Trust X-Forwarded-Proto and X-Forwarded-For from non-loopback reverse proxies")
 	fs.BoolVar(&cfg.ShowVersion, "version", false, "Print version and exit")
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
@@ -45,4 +48,16 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func envBool(key string, fallback bool) bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	switch v {
+	case "1", "true", "yes":
+		return true
+	case "0", "false", "no":
+		return false
+	default:
+		return fallback
+	}
 }

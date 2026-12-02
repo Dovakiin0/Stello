@@ -1,6 +1,7 @@
 package db
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -16,15 +17,30 @@ func TestDBLifecycleAndCascades(t *testing.T) {
 		t.Fatalf("expected 0 users, got %d err=%v", n, err)
 	}
 
-	uid, err := d.CreateUser("admin", "hash")
+	uid, err := d.CreateInitialUser("admin", "hash")
 	if err != nil {
-		t.Fatalf("CreateUser: %v", err)
+		t.Fatalf("CreateInitialUser: %v", err)
+	}
+	if _, err := d.CreateInitialUser("admin2", "hash2"); !errors.Is(err, ErrAdminAlreadyExists) {
+		t.Fatalf("expected ErrAdminAlreadyExists on second CreateInitialUser, got %v", err)
 	}
 	if err := d.CreateSession("tok1", uid, time.Now().Add(time.Hour)); err != nil {
 		t.Fatalf("CreateSession: %v", err)
 	}
+	if err := d.CreateSession("tok2", uid, time.Now().Add(time.Hour)); err != nil {
+		t.Fatalf("CreateSession 2: %v", err)
+	}
 	if u, err := d.GetSessionUser("tok1"); err != nil || u.Username != "admin" {
 		t.Fatalf("GetSessionUser: %+v err=%v", u, err)
+	}
+	if err := d.DeleteUserSessions(uid); err != nil {
+		t.Fatalf("DeleteUserSessions: %v", err)
+	}
+	if _, err := d.GetSessionUser("tok1"); err == nil {
+		t.Fatalf("expected tok1 to be deleted")
+	}
+	if _, err := d.GetSessionUser("tok2"); err == nil {
+		t.Fatalf("expected tok2 to be deleted")
 	}
 
 	repo := &Repository{Name: "infra", URL: "https://example.com/infra.git", Branch: "main", AuthType: "none", PollIntervalSec: 60}

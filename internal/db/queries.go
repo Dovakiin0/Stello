@@ -2,8 +2,11 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"time"
 )
+
+var ErrAdminAlreadyExists = errors.New("admin user already exists")
 
 // --- Users & Sessions ---
 
@@ -24,6 +27,39 @@ func (d *DB) CreateUser(username, passwordHash string) (int64, error) {
 	return res.LastInsertId()
 }
 
+// CreateInitialUser atomically creates the single admin account only if no users exist.
+func (d *DB) CreateInitialUser(username, passwordHash string) (int64, error) {
+	tx, err := d.conn.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var n int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil {
+		return 0, err
+	}
+	if n > 0 {
+		return 0, ErrAdminAlreadyExists
+	}
+
+	res, err := tx.Exec(
+		`INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)`,
+		username, passwordHash, time.Now().UTC(),
+	)
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return id, nil
+}
+
 func (d *DB) GetUserByUsername(username string) (*User, error) {
 	u := &User{}
 	err := d.conn.QueryRow(
@@ -37,6 +73,11 @@ func (d *DB) GetUserByUsername(username string) (*User, error) {
 
 func (d *DB) UpdateUserPassword(userID int64, passwordHash string) error {
 	_, err := d.conn.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, passwordHash, userID)
+	return err
+}
+
+func (d *DB) DeleteUserSessions(userID int64) error {
+	_, err := d.conn.Exec(`DELETE FROM sessions WHERE user_id = ?`, userID)
 	return err
 }
 

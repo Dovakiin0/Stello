@@ -11,7 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -252,6 +252,16 @@ func (s *Server) handleSyncRepo(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGitWebhook(w http.ResponseWriter, r *http.Request) {
+	if allowed, retryAfter := s.webhookLimiter.Allow(s.clientIP(r)); !allowed {
+		secs := int(math.Ceil(retryAfter.Seconds()))
+		if secs < 1 {
+			secs = 1
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(secs))
+		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
+		return
+	}
+
 	repo, err := s.db.GetPrimaryRepository()
 	if err != nil {
 		http.NotFound(w, r)
@@ -262,6 +272,10 @@ func (s *Server) handleGitWebhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "vault error", http.StatusInternalServerError)
 		return
 	}
+	if secret == "" {
+		http.Error(w, "webhook secret not configured", http.StatusUnauthorized)
+		return
+	}
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
 	if err != nil {
@@ -269,22 +283,30 @@ func (s *Server) handleGitWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if secret != "" {
-		if !verifyWebhookAuth(r, body, secret) {
-			http.Error(w, "invalid webhook signature", http.StatusUnauthorized)
+	if !verifyWebhookAuth(r, body, secret) {
+		http.Error(w, "invalid webhook signature", http.StatusUnauthorized)
+		return
+	}
+
+	if deliveryID := webhookDeliveryID(r); deliveryID != "" {
+		if s.webhookReplays.CheckAndMark(deliveryID) {
+			writeJSON(w, http.StatusConflict, map[string]string{"status": "duplicate"})
 			return
 		}
 	}
 
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		if _, err := s.reconciler.SyncRepository(ctx, repo.ID, "git_webhook", true); err != nil {
-			log.Printf("webhook sync repo %d: %v", repo.ID, err)
-		}
-	}()
+	s.reconciler.EnqueueRepoSync(repo.ID, "git_webhook")
 
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+}
+
+func webhookDeliveryID(r *http.Request) string {
+	for _, hdr := range []string{"X-GitHub-Delivery", "X-Gitea-Delivery", "X-Gitlab-Event-UUID"} {
+		if v := strings.TrimSpace(r.Header.Get(hdr)); v != "" {
+			return hdr + ":" + v
+		}
+	}
+	return ""
 }
 
 func verifyWebhookAuth(r *http.Request, body []byte, secret string) bool {

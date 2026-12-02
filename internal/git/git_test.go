@@ -134,3 +134,30 @@ func TestRelativeRepoDirListAndHash(t *testing.T) {
 		t.Fatalf("HashProjectFiles relative got %q err=%v", h, err)
 	}
 }
+
+func TestValidateGitArgsAndSymlinkSafePath(t *testing.T) {
+	ctx := context.Background()
+	if _, err := LSRemote(ctx, "--upload-pack=touch /tmp/pwn", "main", Auth{Type: "none"}); err == nil {
+		t.Fatalf("expected error for leading '-' url")
+	}
+	if _, _, err := SyncRepo(ctx, t.TempDir(), "https://example.com/repo.git", "--branch", Auth{Type: "none"}); err == nil {
+		t.Fatalf("expected error for leading '-' branch")
+	}
+
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	outside := filepath.Join(tmp, "secret.txt")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outside, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(repo, "docker-compose.yml")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlinks unavailable in this environment: %v", err)
+	}
+	if _, err := SafePath(repo, "docker-compose.yml"); err == nil {
+		t.Fatalf("expected SafePath to reject symlink escaping repo")
+	}
+}

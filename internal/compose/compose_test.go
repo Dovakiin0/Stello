@@ -2,6 +2,7 @@ package compose
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"os"
@@ -157,5 +158,14 @@ services:
 	}
 	if len(got) != 2 || got[0] != "nepx-be" || got[1] != "nepx-fe" {
 		t.Fatalf("got %v, want [nepx-be nepx-fe]", got)
+	}
+}
+
+func TestServiceLogsRejectsFlagInjection(t *testing.T) {
+	if _, err := ServiceLogs(context.Background(), "demo", "--follow", 50); err == nil {
+		t.Fatalf("expected invalid service name error for leading '-'")
+	}
+	if _, err := ServiceLogs(context.Background(), "demo", "api;rm", 50); err == nil {
+		t.Fatalf("expected invalid service name error for shell metacharacter")
 	}
 }

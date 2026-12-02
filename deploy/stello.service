@@ -8,13 +8,15 @@ Requires=docker.service
 [Service]
 Type=simple
 User=stello
-Group=docker
+Group=stello
+SupplementaryGroups=docker
 ExecStart=/usr/local/bin/stello --data-dir /var/lib/stello
 EnvironmentFile=-/etc/stello/stello.env
 WorkingDirectory=/var/lib/stello
 Restart=on-failure
 RestartSec=5s
 LimitNOFILE=65536
+UMask=0077
 NoNewPrivileges=true
 
 [Install]

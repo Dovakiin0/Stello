@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +18,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 )
+
+var serviceNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 type RegistryAuth struct {
 	Server   string
@@ -483,7 +486,10 @@ func ServiceLogs(ctx context.Context, slug, service string, tail int) (string, e
 	}
 	args := []string{"compose", "-p", slug, "logs", "--tail", strconv.Itoa(tail), "--no-color"}
 	if service != "" {
-		args = append(args, service)
+		if strings.HasPrefix(service, "-") || !serviceNameRe.MatchString(service) {
+			return "", fmt.Errorf("invalid service name")
+		}
+		args = append(args, "--", service)
 	}
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	out, err := cmd.CombinedOutput()

@@ -132,6 +132,10 @@ type Reconciler struct {
 
 	repoMu sync.Map // repoID -> *sync.Mutex
 
+	syncMu      sync.Mutex
+	syncRunning map[int64]bool
+	syncPending map[int64]string
+
 	qMu     sync.Mutex
 	running map[int64]bool
 	pending map[int64]Trigger
@@ -139,15 +143,17 @@ type Reconciler struct {
 
 func New(dataDir string, d *db.DB, v *crypto.Vault, n *notify.Notifier) *Reconciler {
 	return &Reconciler{
-		dataDir:  dataDir,
-		db:       d,
-		vault:    v,
-		notifier: n,
-		logs:     NewLogBroadcaster(),
-		deployFn: compose.Deploy,
-		downFn:   compose.Down,
-		running:  make(map[int64]bool),
-		pending:  make(map[int64]Trigger),
+		dataDir:     dataDir,
+		db:          d,
+		vault:       v,
+		notifier:    n,
+		logs:        NewLogBroadcaster(),
+		deployFn:    compose.Deploy,
+		downFn:      compose.Down,
+		syncRunning: make(map[int64]bool),
+		syncPending: make(map[int64]string),
+		running:     make(map[int64]bool),
+		pending:     make(map[int64]Trigger),
 	}
 }
 
@@ -530,6 +536,41 @@ func (r *Reconciler) OnSecretsChanged(ctx context.Context, projectID int64, deta
 		r.EnqueueDeploy(p.ID, Trigger{Type: "secret_changed", Detail: detail})
 	}
 	return nil
+}
+
+// EnqueueRepoSync guarantees at most one active forced repo sync per repository
+// with single-slot coalescing, preventing unbounded goroutines on repeated webhooks.
+func (r *Reconciler) EnqueueRepoSync(repoID int64, triggerType string) {
+	r.syncMu.Lock()
+	if r.syncRunning[repoID] {
+		r.syncPending[repoID] = triggerType
+		r.syncMu.Unlock()
+		return
+	}
+	r.syncRunning[repoID] = true
+	r.syncMu.Unlock()
+
+	go func() {
+		curTrigger := triggerType
+		for {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			if _, err := r.SyncRepository(ctx, repoID, curTrigger, true); err != nil {
+				log.Printf("webhook sync repo %d: %v", repoID, err)
+			}
+			cancel()
+
+			r.syncMu.Lock()
+			next, hasNext := r.syncPending[repoID]
+			if !hasNext {
+				delete(r.syncRunning, repoID)
+				r.syncMu.Unlock()
+				return
+			}
+			delete(r.syncPending, repoID)
+			curTrigger = next
+			r.syncMu.Unlock()
+		}
+	}()
 }
 
 // EnqueueDeploy guarantees at most one active deploy per project with single-slot coalescing.

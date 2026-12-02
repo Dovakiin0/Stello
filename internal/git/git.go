@@ -93,10 +93,27 @@ func runGit(ctx context.Context, dir, repoURL string, auth Auth, args ...string)
 	return strings.TrimSpace(out.String()), nil
 }
 
+func validateGitArg(label, val string) error {
+	trimmed := strings.TrimSpace(val)
+	if trimmed == "" {
+		return fmt.Errorf("%s is required", label)
+	}
+	if strings.HasPrefix(trimmed, "-") {
+		return fmt.Errorf("invalid %s: must not start with '-'", label)
+	}
+	return nil
+}
+
 // LSRemote returns the current commit SHA of refs/heads/<branch>.
 func LSRemote(ctx context.Context, url, branch string, auth Auth) (string, error) {
+	if err := validateGitArg("url", url); err != nil {
+		return "", err
+	}
+	if err := validateGitArg("branch", branch); err != nil {
+		return "", err
+	}
 	ref := "refs/heads/" + branch
-	out, err := runGit(ctx, "", url, auth, "ls-remote", url, ref)
+	out, err := runGit(ctx, "", url, auth, "ls-remote", "--", url, ref)
 	if err != nil {
 		return "", err
 	}
@@ -109,20 +126,26 @@ func LSRemote(ctx context.Context, url, branch string, auth Auth) (string, error
 
 // SyncRepo clones or fast-forwards destDir to origin/<branch>, returning HEAD sha and subject.
 func SyncRepo(ctx context.Context, destDir, url, branch string, auth Auth) (sha, msg string, err error) {
+	if err := validateGitArg("url", url); err != nil {
+		return "", "", err
+	}
+	if err := validateGitArg("branch", branch); err != nil {
+		return "", "", err
+	}
 	gitDir := filepath.Join(destDir, ".git")
 	if _, statErr := os.Stat(gitDir); errors.Is(statErr, os.ErrNotExist) {
 		if err := os.MkdirAll(filepath.Dir(destDir), 0o755); err != nil {
 			return "", "", err
 		}
 		_ = os.RemoveAll(destDir)
-		if _, err := runGit(ctx, "", url, auth, "clone", "--depth=1", "--single-branch", "--branch", branch, url, destDir); err != nil {
+		if _, err := runGit(ctx, "", url, auth, "clone", "--depth=1", "--single-branch", "--branch", branch, "--", url, destDir); err != nil {
 			return "", "", err
 		}
 	} else {
-		if _, err := runGit(ctx, destDir, url, auth, "remote", "set-url", "origin", url); err != nil {
+		if _, err := runGit(ctx, destDir, url, auth, "remote", "set-url", "origin", "--", url); err != nil {
 			return "", "", err
 		}
-		if _, err := runGit(ctx, destDir, url, auth, "fetch", "--depth=1", "origin", branch); err != nil {
+		if _, err := runGit(ctx, destDir, url, auth, "fetch", "--depth=1", "origin", "--", branch); err != nil {
 			return "", "", err
 		}
 		if _, err := runGit(ctx, destDir, url, auth, "reset", "--hard", "FETCH_HEAD"); err != nil {
@@ -144,7 +167,7 @@ func SyncRepo(ctx context.Context, destDir, url, branch string, auth Auth) (sha,
 	return sha, msg, nil
 }
 
-// SafePath resolves relPath inside repoDir and rejects traversal outside repoDir.
+// SafePath resolves relPath inside repoDir and rejects traversal (including symlinks) outside repoDir.
 func SafePath(repoDir, relPath string) (string, error) {
 	base, err := filepath.Abs(repoDir)
 	if err != nil {
@@ -158,6 +181,17 @@ func SafePath(repoDir, relPath string) (string, error) {
 	rel, err := filepath.Rel(base, joined)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("path escapes repository: %q", relPath)
+	}
+	if _, lerr := os.Lstat(joined); lerr == nil {
+		realBase, err1 := filepath.EvalSymlinks(base)
+		realJoined, err2 := filepath.EvalSymlinks(joined)
+		if err1 != nil || err2 != nil {
+			return "", fmt.Errorf("resolve path %q: %v", relPath, errors.Join(err1, err2))
+		}
+		realRel, rerr := filepath.Rel(realBase, realJoined)
+		if rerr != nil || realRel == ".." || strings.HasPrefix(realRel, ".."+string(filepath.Separator)) {
+			return "", fmt.Errorf("symlink escapes repository: %q", relPath)
+		}
 	}
 	return joined, nil
 }

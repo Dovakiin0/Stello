@@ -5,6 +5,7 @@ REPO="${STELLO_REPO:-Dovakiin0/Stello}"
 VERSION="${STELLO_VERSION:-latest}"
 LISTEN_ADDR="${STELLO_ADDR:-}"
 LISTEN_PORT="${STELLO_PORT:-}"
+BIND_HOST="127.0.0.1"
 ADDR_EXPLICIT=false
 LOCAL_BIN=""
 
@@ -26,13 +27,17 @@ while [[ $# -gt 0 ]]; do
       ADDR_EXPLICIT=true
       shift 2
       ;;
+    --expose)
+      BIND_HOST="0.0.0.0"
+      shift
+      ;;
     --version|-v)
       [[ $# -ge 2 ]] || { echo "Missing value for $1"; exit 1; }
       VERSION="$2"
       shift 2
       ;;
     --help|-h)
-      echo "Usage: install.sh [--port <1-65535>] [--addr <host:port>] [--version <tag>] [local-binary]"
+      echo "Usage: install.sh [--port <1-65535>] [--addr <host:port>] [--expose] [--version <tag>] [local-binary]"
       exit 0
       ;;
     -*)
@@ -52,12 +57,12 @@ if [[ -n "$LISTEN_PORT" ]]; then
     exit 1
   fi
   if [[ -z "$LISTEN_ADDR" ]]; then
-    LISTEN_ADDR="0.0.0.0:${LISTEN_PORT}"
+    LISTEN_ADDR="${BIND_HOST}:${LISTEN_PORT}"
   fi
 fi
 
 if [[ -z "$LISTEN_ADDR" ]]; then
-  LISTEN_ADDR="0.0.0.0:8080"
+  LISTEN_ADDR="${BIND_HOST}:8080"
 fi
 
 if [[ $EUID -ne 0 ]]; then
@@ -131,13 +136,13 @@ if ! id -u stello >/dev/null 2>&1; then
   useradd --system --home /var/lib/stello --shell /usr/sbin/nologin stello
 fi
 
-DOCKER_GROUP="stello"
+DOCKER_SUPP=""
 if getent group docker >/dev/null 2>&1; then
   usermod -aG docker stello || true
-  DOCKER_GROUP="docker"
+  DOCKER_SUPP="SupplementaryGroups=docker"
 fi
 
-install -d -m 0750 -o stello -g "$DOCKER_GROUP" /var/lib/stello
+install -d -m 0700 -o stello -g stello /var/lib/stello
 install -d -m 0750 -o root -g stello /etc/stello
 install -m 0755 "$BIN_SRC" /usr/local/bin/stello
 
@@ -148,6 +153,7 @@ if [[ ! -f "$ENV_FILE" ]]; then
 STELLO_ADDR=${LISTEN_ADDR}
 # STELLO_BASE_URL=https://deploy.example.com
 # STELLO_MASTER_KEY=<64-hex-chars>
+# STELLO_TRUST_PROXY=true
 EOF
   chmod 0640 "$ENV_FILE"
   chown root:stello "$ENV_FILE"
@@ -174,13 +180,15 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=stello
-Group=${DOCKER_GROUP}
+Group=stello
+${DOCKER_SUPP}
 ExecStart=/usr/local/bin/stello --data-dir /var/lib/stello
 EnvironmentFile=-/etc/stello/stello.env
 WorkingDirectory=/var/lib/stello
 Restart=on-failure
 RestartSec=5s
 LimitNOFILE=65536
+UMask=0077
 NoNewPrivileges=true
 
 [Install]
@@ -196,6 +204,11 @@ echo ""
 echo "Stello is installed and running ($(/usr/local/bin/stello --version 2>/dev/null || echo 'ready'))."
 echo "  Listening:   ${ACTIVE_ADDR}"
 echo "  Dashboard:   http://localhost:${ACTIVE_ADDR##*:}"
-echo "  Config file: /etc/stello/stello.env (edit STELLO_ADDR + systemctl restart stello to change port)"
+if [[ "$ACTIVE_ADDR" == 127.0.0.1:* || "$ACTIVE_ADDR" == localhost:* ]]; then
+  echo "  Access tip:  Bound to localhost. Use an HTTPS reverse proxy (Caddy/Nginx) or SSH tunnel:"
+  echo "               ssh -L ${ACTIVE_ADDR##*:}:127.0.0.1:${ACTIVE_ADDR##*:} user@server"
+fi
+echo "  Backup tip:  Back up /var/lib/stello/master.key and /var/lib/stello/stello.db safely."
+echo "  Config file: /etc/stello/stello.env (edit STELLO_ADDR + systemctl restart stello to change bind/port)"
 echo "  Status:      systemctl status stello"
 echo "  Logs:        journalctl -u stello -f"

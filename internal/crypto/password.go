@@ -17,6 +17,10 @@ const (
 	argonThreads = 2
 	argonKeyLen  = 32
 	saltLen      = 16
+
+	// DummyPasswordHash matches Stello's Argon2id parameters (16-byte salt, 32-byte key)
+	// so failed lookups for unknown usernames take the same verification time as valid users.
+	DummyPasswordHash = "argon2id$v=19$m=65536,t=1,p=2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 )
 
 func HashPassword(password string) (string, error) {

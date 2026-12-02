@@ -4,7 +4,7 @@ services:
     container_name: stello
     restart: unless-stopped
     ports:
-      - "${STELLO_PORT:-8080}:8080"
+      - "${STELLO_BIND:-127.0.0.1}:${STELLO_PORT:-8080}:8080"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       # Keep host and container paths identical so relative bind mounts inside
@@ -15,3 +15,4 @@ services:
       - STELLO_DATA_DIR=/var/lib/stello
       # - STELLO_BASE_URL=https://deploy.example.com
       # - STELLO_MASTER_KEY=<64-hex-chars>
+      # - STELLO_TRUST_PROXY=true
