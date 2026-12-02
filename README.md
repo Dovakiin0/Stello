@@ -26,17 +26,17 @@ Requires `curl`, `git`, and Docker Engine with the Compose plugin on the server.
 ### One-line install from GitHub Releases
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/main/deploy/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/refs/heads/master/deploy/install.sh | sudo bash
 ```
 
 Optional overrides (custom port, bind address, or pinned release):
 
 ```bash
 # Custom port (e.g. 9090)
-curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/main/deploy/install.sh | sudo bash -s -- --port 9090
+curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/refs/heads/master/deploy/install.sh | sudo bash -s -- --port 9090
 
 # Bind localhost only behind a reverse proxy (Nginx / Caddy) + pin release tag
-curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/main/deploy/install.sh | sudo bash -s -- --addr 127.0.0.1:9090 --version v0.1.0
+curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/refs/heads/master/deploy/install.sh | sudo bash -s -- --addr 127.0.0.1:9090 --version v0.1.0
 ```
 
 Or install from a locally built binary:
@@ -65,13 +65,13 @@ sudo journalctl -u stello -f
 Removes the `stello` systemd unit, `/usr/local/bin/stello`, `/etc/stello`, `/var/lib/stello`, and the `stello` system user (deployed application containers are left untouched):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/main/deploy/uninstall.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/refs/heads/master/deploy/uninstall.sh | sudo bash
 ```
 
 To keep your SQLite database, master key, and cloned repo at `/var/lib/stello`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/main/deploy/uninstall.sh | sudo bash -s -- --keep-data
+curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/refs/heads/master/deploy/uninstall.sh | sudo bash -s -- --keep-data
 ```
 
 ---
@@ -143,13 +143,13 @@ git push origin v0.1.0
 
 ## Configuration
 
-| Flag | Env Var | Default | Description |
-|---|---|---|---|
-| `--addr` | `STELLO_ADDR` | `:8080` | HTTP listen address |
-| `--data-dir` | `STELLO_DATA_DIR` | `./data` | Directory for `stello.db`, `master.key`, and cloned repo |
-| `--base-url` | `STELLO_BASE_URL` | *(auto from request)* | Public base URL displayed for Git webhook endpoints |
-| `--version` | — | — | Print version and exit |
-| — | `STELLO_MASTER_KEY` | *(auto-generated `master.key`)* | Optional 64-hex-char AES-256 master encryption key |
+| Flag         | Env Var             | Default                         | Description                                              |
+| ------------ | ------------------- | ------------------------------- | -------------------------------------------------------- |
+| `--addr`     | `STELLO_ADDR`       | `:8080`                         | HTTP listen address                                      |
+| `--data-dir` | `STELLO_DATA_DIR`   | `./data`                        | Directory for `stello.db`, `master.key`, and cloned repo |
+| `--base-url` | `STELLO_BASE_URL`   | _(auto from request)_           | Public base URL displayed for Git webhook endpoints      |
+| `--version`  | —                   | —                               | Print version and exit                                   |
+| —            | `STELLO_MASTER_KEY` | _(auto-generated `master.key`)_ | Optional 64-hex-char AES-256 master encryption key       |
 
 ## Infra Repository Layout
 
