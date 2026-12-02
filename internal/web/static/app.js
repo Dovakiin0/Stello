@@ -174,34 +174,30 @@ async function copySecret(projId, secId, btn) {
   } catch (_) {}
 }
 
-async function setSecretsView(mode, projId) {
+async function toggleSecretsJSON(isJSON, projId) {
   const tableView = document.getElementById("secrets-table-view");
   const tableForm = document.getElementById("secrets-table-head-form");
   const jsonView = document.getElementById("secrets-json-view");
-  const btnTable = document.getElementById("seg-btn-table");
-  const btnJson = document.getElementById("seg-btn-json");
   if (!tableView || !jsonView) return;
 
-  const isJSON = mode === "json";
   tableView.classList.toggle("hidden", isJSON);
   if (tableForm) tableForm.classList.toggle("hidden", isJSON);
   jsonView.classList.toggle("hidden", !isJSON);
-  if (btnTable) btnTable.classList.toggle("active", !isJSON);
-  if (btnJson) btnJson.classList.toggle("active", isJSON);
 
   if (isJSON) {
     const editor = document.getElementById("secrets-json-editor");
     const status = document.getElementById("json-status");
-    if (editor && editor.dataset.loaded !== "1") {
+    if (editor && editor.dataset.dirty !== "1") {
       editor.value = "Loading…";
       try {
-        const res = await fetch(`/api/projects/${projId}/secrets/json`);
+        const res = await fetch(`/api/projects/${projId}/secrets/json`, { cache: "no-store" });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         editor.value = JSON.stringify(data, null, 2);
-        editor.dataset.loaded = "1";
         if (status) { status.textContent = ""; status.className = "small muted"; }
-      } catch (_) {
+      } catch (err) {
         editor.value = "{}";
+        if (status) { status.textContent = "Failed to load secrets JSON."; status.className = "small json-err"; }
       }
     }
   }

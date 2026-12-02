@@ -65,6 +65,29 @@ func ParseServices(composeYAML []byte) ([]string, error) {
 	return names, nil
 }
 
+// ParseContainerNames extracts sorted explicit container_name values from a compose YAML.
+func ParseContainerNames(composeYAML []byte) ([]string, error) {
+	var doc struct {
+		Services map[string]struct {
+			ContainerName string `yaml:"container_name"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(composeYAML, &doc); err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool)
+	var names []string
+	for _, svc := range doc.Services {
+		cn := strings.TrimPrefix(strings.TrimSpace(svc.ContainerName), "/")
+		if cn != "" && !seen[cn] {
+			seen[cn] = true
+			names = append(names, cn)
+		}
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
 // ExtractEnvRefs scans composeYAML for ${VAR} / ${VAR:-default} references (ignoring $$ escapes)
 // and returns sorted unique environment variable names.
 func ExtractEnvRefs(composeYAML []byte) []string {
@@ -345,6 +368,9 @@ func Deploy(ctx context.Context, opts DeployOptions, logOut io.Writer) error {
 	}
 
 	scrubber := NewSecretScrubber(logOut, scrubMap)
+	if containerNames, err := ParseContainerNames(rawYAML); err == nil && len(containerNames) > 0 {
+		removeConflictingStelloContainers(ctx, opts.Slug, containerNames, scrubber)
+	}
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Dir = composeDir
 	cmd.Stdin = bytes.NewReader(overrideBytes)
@@ -467,16 +493,65 @@ func ServiceLogs(ctx context.Context, slug, service string, tail int) (string, e
 	return string(out), nil
 }
 
+func removeConflictingStelloContainers(ctx context.Context, slug string, names []string, logOut io.Writer) {
+	for _, name := range names {
+		insp := exec.CommandContext(ctx, "docker", "inspect", "--format",
+			`{{index .Config.Labels "stello.managed"}}|{{index .Config.Labels "stello.project"}}`, name)
+		out, err := insp.Output()
+		if err != nil {
+			continue
+		}
+		parts := strings.SplitN(strings.TrimSpace(string(out)), "|", 2)
+		if len(parts) != 2 || parts[0] != "true" || parts[1] == slug {
+			continue
+		}
+		_, _ = fmt.Fprintf(logOut, "[stello] removing stale container /%s (previously owned by project %s)\n", name, parts[1])
+		rm := exec.CommandContext(ctx, "docker", "rm", "-f", name)
+		if rmOut, rmErr := rm.CombinedOutput(); rmErr != nil {
+			_, _ = fmt.Fprintf(logOut, "[stello] warning: failed to remove /%s: %s\n", name, strings.TrimSpace(string(rmOut)))
+		}
+	}
+}
+
 func Down(ctx context.Context, slug, composeAbsPath string) error {
 	args := []string{"compose", "-p", slug}
 	if composeAbsPath != "" {
 		args = append(args, "--project-directory", filepath.Dir(composeAbsPath), "-f", composeAbsPath)
 	}
-	args = append(args, "down")
+	args = append(args, "down", "--remove-orphans")
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	out, err := cmd.CombinedOutput()
-	if err != nil {
+	if composeAbsPath != "" && err != nil {
 		return fmt.Errorf("docker compose down: %s", strings.TrimSpace(string(out)))
+	}
+
+	// Ensure containers & networks are cleaned up even when the compose file was deleted from Git.
+	seen := make(map[string]bool)
+	var ids []string
+	for _, filter := range []string{"label=com.docker.compose.project=" + slug, "label=stello.project=" + slug} {
+		ps := exec.CommandContext(ctx, "docker", "ps", "-aq", "--filter", filter)
+		if psOut, psErr := ps.Output(); psErr == nil {
+			for _, id := range strings.Fields(string(psOut)) {
+				if !seen[id] {
+					seen[id] = true
+					ids = append(ids, id)
+				}
+			}
+		}
+	}
+	if len(ids) > 0 {
+		rmArgs := append([]string{"rm", "-f"}, ids...)
+		if rmOut, rmErr := exec.CommandContext(ctx, "docker", rmArgs...).CombinedOutput(); rmErr != nil {
+			return fmt.Errorf("docker rm: %s", strings.TrimSpace(string(rmOut)))
+		}
+	}
+
+	netLs := exec.CommandContext(ctx, "docker", "network", "ls", "-q", "--filter", "label=com.docker.compose.project="+slug)
+	if netOut, netErr := netLs.Output(); netErr == nil {
+		if netIDs := strings.Fields(string(netOut)); len(netIDs) > 0 {
+			rmNetArgs := append([]string{"network", "rm"}, netIDs...)
+			_ = exec.CommandContext(ctx, "docker", rmNetArgs...).Run()
+		}
 	}
 	return nil
 }

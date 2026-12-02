@@ -36,6 +36,7 @@ type Server struct {
 	notifier   *notify.Notifier
 	pages      map[string]*template.Template
 	handler    http.Handler
+	assetVer   string
 }
 
 type Flash struct {
@@ -130,9 +131,19 @@ func NewServer(cfg config.Config, d *db.DB, v *crypto.Vault, rec *reconciler.Rec
 		reconciler: rec,
 		notifier:   not,
 		pages:      pages,
+		assetVer:   computeAssetVersion(),
 	}
 	s.routes()
 	return s, nil
+}
+
+func computeAssetVersion() string {
+	h := sha256.New()
+	for _, name := range []string{"static/app.css", "static/app.js", "static/icon.png", "static/favicon.png"} {
+		b, _ := assetsFS.ReadFile(name)
+		_, _ = h.Write(b)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:8]
 }
 
 func (s *Server) Handler() http.Handler {
@@ -142,7 +153,15 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) routes() {
 	uiMux := http.NewServeMux()
 	staticSub, _ := fs.Sub(assetsFS, "static")
-	uiMux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticSub))))
+	staticFS := http.StripPrefix("/static/", http.FileServer(http.FS(staticSub)))
+	uiMux.Handle("GET /static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("v") != "" {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		staticFS.ServeHTTP(w, r)
+	}))
 	uiMux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) {
 		data, err := assetsFS.ReadFile("static/favicon.png")
 		if err != nil {
@@ -235,6 +254,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, page string, dat
 	if data == nil {
 		data = map[string]any{}
 	}
+	data["AssetVer"] = s.assetVer
 	if flash := s.popFlash(w, r); flash != nil {
 		data["Flash"] = flash
 	}

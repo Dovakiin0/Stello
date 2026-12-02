@@ -99,10 +99,11 @@
         <p class="muted small">Encrypted with AES-256-GCM in SQLite and injected into this project's services in memory (never written to <code>.env</code>).</p>
       </div>
       <div class="actions">
-        <div class="seg-toggle" role="group" aria-label="Secrets editor view">
-          <button type="button" id="seg-btn-table" class="seg-btn active" onclick="setSecretsView('table', {{.Project.ID}})">Table</button>
-          <button type="button" id="seg-btn-json" class="seg-btn" onclick="setSecretsView('json', {{.Project.ID}})">JSON</button>
-        </div>
+        <label class="vault-switch" for="secrets-json-toggle" title="Toggle JSON editor">
+          <input type="checkbox" id="secrets-json-toggle" onchange="toggleSecretsJSON(this.checked, {{.Project.ID}})">
+          <span class="vault-switch-track" aria-hidden="true"><span class="vault-switch-thumb"></span></span>
+          <span class="vault-switch-label">JSON</span>
+        </label>
         <button type="button" class="btn btn-secondary btn-sm" onclick="openModal('bulk-secrets-modal')">Bulk paste .env</button>
       </div>
     </div>
@@ -142,7 +143,7 @@
             <td><div class="secret-val-box mono" id="sec-val-{{.ID}}">••••••••••••</div></td>
             <td class="muted small">{{.UpdatedAt.Local.Format "2006-01-02 15:04"}}</td>
             <td class="right actions-cell">
-              <button type="button" class="btn btn-xs btn-secondary" onclick="revealSecret({{$.Project.ID}}, {{.ID}}, this)">Reveal</button>
+              <button type="button" class="btn btn-xs btn-secondary btn-reveal" onclick="revealSecret({{$.Project.ID}}, {{.ID}}, this)">Reveal</button>
               <button type="button" class="btn btn-xs btn-ghost" onclick="copySecret({{$.Project.ID}}, {{.ID}}, this)">Copy</button>
               <form method="post" action="/projects/{{$.Project.ID}}/secrets/{{.ID}}/delete" class="inline-form" onsubmit="return confirm('Delete secret {{.Key}}?')">
                 <button type="submit" class="btn btn-xs btn-danger">Delete</button>
@@ -164,7 +165,7 @@
         <p class="muted small" style="margin:0;">Saving JSON replaces this project's secrets with the keys below (omitted keys are removed).</p>
         <button type="button" class="btn btn-xs btn-secondary" onclick="formatSecretsJSON()">Format JSON</button>
       </div>
-      <textarea id="secrets-json-editor" name="json_text" rows="14" class="mono json-editor" spellcheck="false" placeholder="{}"></textarea>
+      <textarea id="secrets-json-editor" name="json_text" rows="14" class="mono json-editor" spellcheck="false" placeholder="{}" oninput="this.dataset.dirty='1'"></textarea>
       <div id="json-status" class="small muted"></div>
       <div class="modal-foot" style="justify-content:space-between;align-items:center;">
         <label class="check"><input type="checkbox" name="redeploy" checked> Redeploy project after save</label>
@@ -284,15 +285,16 @@
   </div>
 
   <div class="card danger-zone" style="margin-top:16px;">
-    <div class="modal-head">
-      <div>
-        <h3>Remove application</h3>
-        <p class="muted small">Removes this project and its encrypted secrets from Stello. Running Docker containers are not stopped.</p>
-      </div>
-      <form method="post" action="/projects/{{.Project.ID}}/delete" onsubmit="return confirm('Delete {{.Project.Name}} and all its secrets from Stello?')">
+    <form method="post" action="/projects/{{.Project.ID}}/delete" class="stack" onsubmit="return confirm('Delete {{.Project.Name}} and all its secrets from Stello?')">
+      <div class="modal-head">
+        <div>
+          <h3>Remove application</h3>
+          <p class="muted small">Removes this project and its encrypted secrets from Stello.</p>
+        </div>
         <button type="submit" class="btn btn-danger">Delete project</button>
-      </form>
-    </div>
+      </div>
+      <label class="check"><input type="checkbox" name="stop_containers" checked> Stop and remove running containers (<code>docker compose down</code>)</label>
+    </form>
   </div>
 {{end}}
 {{end}}

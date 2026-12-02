@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0c0f14">
   <title>{{.Title}}</title>
-  <link rel="icon" type="image/png" href="/static/favicon.png">
-  <link rel="apple-touch-icon" href="/static/icon.png">
+  <link rel="icon" type="image/png" href="/static/favicon.png?v={{.AssetVer}}">
+  <link rel="apple-touch-icon" href="/static/icon.png?v={{.AssetVer}}">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Chivo+Mono:wght@400;500&family=Chivo:wght@400;500;600&display=swap" rel="stylesheet">
   <script>try{if(localStorage.getItem('stello_sidebar')==='collapsed')document.documentElement.dataset.sidebar='collapsed';}catch(e){}</script>
-  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/app.css?v={{.AssetVer}}">
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to content</a>
@@ -21,7 +21,7 @@
     <div class="mobile-bar">
       <a href="/" class="brand">
         <span class="brand-mark" aria-hidden="true">
-          <img src="/static/icon.png" alt="" class="brand-logo">
+          <img src="/static/icon.png?v={{.AssetVer}}" alt="" class="brand-logo">
         </span>
         <span class="brand-name">Stello</span>
       </a>
@@ -36,7 +36,7 @@
       <div class="sidebar-head">
         <a href="/" class="brand">
           <span class="brand-mark" aria-hidden="true">
-            <img src="/static/icon.png" alt="" class="brand-logo">
+            <img src="/static/icon.png?v={{.AssetVer}}" alt="" class="brand-logo">
           </span>
           <span class="brand-text">
             <span class="brand-name">Stello</span>
@@ -104,7 +104,7 @@
   </main>
   {{end}}
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v={{.AssetVer}}"></script>
 </body>
 </html>
 {{end}}

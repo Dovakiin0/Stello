@@ -138,3 +138,24 @@ func TestWriteEphemeralDockerConfig(t *testing.T) {
 		t.Fatalf("unexpected docker.io auth: %+v", parsed.Auths)
 	}
 }
+
+func TestParseContainerNames(t *testing.T) {
+	yml := []byte(`
+services:
+  be:
+    image: ghcr.io/org/nepx-be:latest
+    container_name: /nepx-be
+  fe:
+    image: ghcr.io/org/nepx-fe:latest
+    container_name: nepx-fe
+  worker:
+    image: alpine
+`)
+	got, err := ParseContainerNames(yml)
+	if err != nil {
+		t.Fatalf("ParseContainerNames: %v", err)
+	}
+	if len(got) != 2 || got[0] != "nepx-be" || got[1] != "nepx-fe" {
+		t.Fatalf("got %v, want [nepx-be nepx-fe]", got)
+	}
+}

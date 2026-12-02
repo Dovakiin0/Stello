@@ -116,13 +116,13 @@ func (s *Server) handleSaveRepo(w http.ResponseWriter, r *http.Request) {
 
 		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 		defer cancel()
-		discovered, err := s.reconciler.SyncRepository(ctx, id, "manual", true)
+		res, err := s.reconciler.SyncRepository(ctx, id, "manual", true)
 		if err != nil {
 			s.redirectWithFlash(w, r, "/repo", "err", "Repository saved, but initial clone failed: "+err.Error())
 			return
 		}
-		if discovered > 0 {
-			s.redirectWithFlash(w, r, "/?onboard=1", "ok", fmt.Sprintf("Infra repository connected — auto-created %d application(s). Add any required secrets next.", discovered))
+		if res.Discovered > 0 {
+			s.redirectWithFlash(w, r, "/?onboard=1", "ok", fmt.Sprintf("Infra repository connected — auto-created %d application(s). Add any required secrets next.", res.Discovered))
 			return
 		}
 		s.redirectWithFlash(w, r, "/repo", "ok", "Infra repository connected (no compose files detected yet).")
@@ -196,7 +196,7 @@ func (s *Server) handleSyncRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
-	discovered, err := s.reconciler.SyncRepository(ctx, repo.ID, "manual", true)
+	res, err := s.reconciler.SyncRepository(ctx, repo.ID, "manual", true)
 	target := "/repo"
 	if r.FormValue("redirect") == "/" {
 		target = "/"
@@ -206,8 +206,8 @@ func (s *Server) handleSyncRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	msg := "Repository synced and applications checked."
-	if discovered > 0 {
-		msg = fmt.Sprintf("Repository synced — auto-detected %d new application(s).", discovered)
+	if res.Discovered > 0 || res.Pruned > 0 {
+		msg = fmt.Sprintf("Repository synced — %d discovered, %d pruned.", res.Discovered, res.Pruned)
 	}
 	s.redirectWithFlash(w, r, target, "ok", msg)
 }

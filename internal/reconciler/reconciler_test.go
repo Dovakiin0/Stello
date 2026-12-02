@@ -14,6 +14,7 @@ import (
 	"stello/internal/compose"
 	"stello/internal/crypto"
 	"stello/internal/db"
+	"stello/internal/git"
 )
 
 func runGit(t *testing.T, dir string, args ...string) {
@@ -29,7 +30,7 @@ func runGit(t *testing.T, dir string, args ...string) {
 	}
 }
 
-func TestAutoDiscoverSelectiveRedeployAndSecretChange(t *testing.T) {
+func TestAutoDiscoverPruneAndSelectiveRedeploy(t *testing.T) {
 	tmp := t.TempDir()
 	dataDir := filepath.Join(tmp, "data")
 	origin := filepath.Join(tmp, "origin")
@@ -59,10 +60,18 @@ func TestAutoDiscoverSelectiveRedeployAndSecretChange(t *testing.T) {
 	r := New(dataDir, d, v, nil)
 	var mu sync.Mutex
 	counts := map[string]int{}
+	events := []string{}
 	r.deployFn = func(_ context.Context, opts compose.DeployOptions, w io.Writer) error {
 		_, _ = fmt.Fprintf(w, "mock deploy %s\n", opts.Slug)
 		mu.Lock()
 		counts[opts.Slug]++
+		events = append(events, "deploy:"+opts.Slug)
+		mu.Unlock()
+		return nil
+	}
+	r.downFn = func(_ context.Context, slug, _ string) error {
+		mu.Lock()
+		events = append(events, "down:"+slug)
 		mu.Unlock()
 		return nil
 	}
@@ -78,12 +87,9 @@ func TestAutoDiscoverSelectiveRedeployAndSecretChange(t *testing.T) {
 	}
 
 	// 1. Initial sync auto-discovers and deploys app-a & app-b automatically
-	discovered, err := r.SyncRepository(context.Background(), repo.ID, "manual", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if discovered != 2 {
-		t.Fatalf("expected 2 discovered projects, got %d", discovered)
+	res, err := r.SyncRepository(context.Background(), repo.ID, "manual", true)
+	if err != nil || res.Discovered != 2 || res.Pruned != 0 {
+		t.Fatalf("unexpected res=%+v err=%v", res, err)
 	}
 	waitUntil(t, func() bool { return countOf("app-a") == 1 && countOf("app-b") == 1 })
 
@@ -93,9 +99,9 @@ func TestAutoDiscoverSelectiveRedeployAndSecretChange(t *testing.T) {
 	runGit(t, work, "commit", "-m", "update a")
 	runGit(t, work, "push", "origin", "main")
 
-	discovered, err = r.SyncRepository(context.Background(), repo.ID, "git_webhook", false)
-	if err != nil || discovered != 0 {
-		t.Fatalf("expected 0 newly discovered, got %d err=%v", discovered, err)
+	res, err = r.SyncRepository(context.Background(), repo.ID, "git_webhook", false)
+	if err != nil || res.Discovered != 0 || res.Pruned != 0 {
+		t.Fatalf("unexpected res=%+v err=%v", res, err)
 	}
 	waitUntil(t, func() bool { return countOf("app-a") == 2 })
 	time.Sleep(100 * time.Millisecond)
@@ -103,21 +109,37 @@ func TestAutoDiscoverSelectiveRedeployAndSecretChange(t *testing.T) {
 		t.Fatalf("expected app-b to remain at 1 deploy, got %d", countOf("app-b"))
 	}
 
-	// 3. Add brand-new app-c -> auto-discovers and deploys ONLY app-c
-	_ = os.MkdirAll(filepath.Join(work, "apps/app-c"), 0o755)
-	_ = os.WriteFile(filepath.Join(work, "apps/app-c/docker-compose.yml"), []byte("services:\n  c:\n    image: alpine:1\n"), 0o644)
-	runGit(t, work, "add", ".")
-	runGit(t, work, "commit", "-m", "add c")
+	// 3. Split app-a into app-a-be and app-a-fe (deleting apps/app-a)
+	mu.Lock()
+	events = nil
+	mu.Unlock()
+	_ = os.RemoveAll(filepath.Join(work, "apps/app-a"))
+	_ = os.MkdirAll(filepath.Join(work, "apps/app-a-be"), 0o755)
+	_ = os.MkdirAll(filepath.Join(work, "apps/app-a-fe"), 0o755)
+	_ = os.WriteFile(filepath.Join(work, "apps/app-a-be/docker-compose.yml"), []byte("services:\n  be:\n    image: alpine:1\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(work, "apps/app-a-fe/docker-compose.yml"), []byte("services:\n  fe:\n    image: alpine:1\n"), 0o644)
+	runGit(t, work, "add", "-A")
+	runGit(t, work, "commit", "-m", "split app-a")
 	runGit(t, work, "push", "origin", "main")
 
-	discovered, err = r.SyncRepository(context.Background(), repo.ID, "git_webhook", false)
-	if err != nil || discovered != 1 {
-		t.Fatalf("expected 1 newly discovered, got %d err=%v", discovered, err)
+	res, err = r.SyncRepository(context.Background(), repo.ID, "git_webhook", false)
+	if err != nil || res.Pruned != 1 || res.Discovered != 2 {
+		t.Fatalf("expected Pruned=1 Discovered=2, got %+v err=%v", res, err)
 	}
-	waitUntil(t, func() bool { return countOf("app-c") == 1 })
+	waitUntil(t, func() bool { return countOf("app-a-be") == 1 && countOf("app-a-fe") == 1 })
 	time.Sleep(100 * time.Millisecond)
-	if countOf("app-a") != 2 || countOf("app-b") != 1 {
-		t.Fatalf("expected app-a=2, app-b=1; got a=%d b=%d", countOf("app-a"), countOf("app-b"))
+	if countOf("app-b") != 1 {
+		t.Fatalf("expected app-b to remain untouched at 1, got %d", countOf("app-b"))
+	}
+
+	mu.Lock()
+	firstEvent := ""
+	if len(events) > 0 {
+		firstEvent = events[0]
+	}
+	mu.Unlock()
+	if firstEvent != "down:app-a" {
+		t.Fatalf("expected down:app-a to run BEFORE deploying split apps, events=%v", events)
 	}
 
 	// 4. Secret change on app-b -> only app-b redeploys
@@ -134,8 +156,110 @@ func TestAutoDiscoverSelectiveRedeployAndSecretChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitUntil(t, func() bool { return countOf("app-b") == 2 })
-	if countOf("app-a") != 2 || countOf("app-c") != 1 {
-		t.Fatalf("unexpected deploy counts a=%d c=%d", countOf("app-a"), countOf("app-c"))
+}
+
+func TestStartupReconcileHealsSplitAndFailedApp(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "data")
+	origin := filepath.Join(tmp, "origin")
+	work := filepath.Join(tmp, "work")
+
+	runGit(t, tmp, "init", "--bare", origin)
+	runGit(t, tmp, "clone", origin, work)
+	runGit(t, work, "checkout", "-b", "main")
+	_ = os.MkdirAll(filepath.Join(work, "apps/old-stack"), 0o755)
+	_ = os.WriteFile(filepath.Join(work, "apps/old-stack/docker-compose.yml"), []byte("services:\n  be:\n    container_name: nepx-be\n    image: alpine:1\n"), 0o644)
+	runGit(t, work, "add", ".")
+	runGit(t, work, "commit", "-m", "init old-stack")
+	runGit(t, work, "push", "-u", "origin", "main")
+
+	d, err := db.Open(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	v, err := crypto.LoadOrCreateVault(dataDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r1 := New(dataDir, d, v, nil)
+	r1.deployFn = func(_ context.Context, _ compose.DeployOptions, _ io.Writer) error { return nil }
+	r1.downFn = func(_ context.Context, _, _ string) error { return nil }
+
+	repo := &db.Repository{Name: "infra", URL: origin, Branch: "main", AuthType: "none", PollIntervalSec: 0}
+	if _, err := d.CreateRepository(repo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r1.SyncRepository(context.Background(), repo.ID, "manual", true); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, func() bool {
+		projs, err := d.ListProjectsByRepo(repo.ID)
+		return err == nil && len(projs) == 1 && projs[0].SyncStatus == "synced"
+	})
+
+	// Push split commit that removes old-stack and adds nepx-be.
+	_ = os.RemoveAll(filepath.Join(work, "apps/old-stack"))
+	_ = os.MkdirAll(filepath.Join(work, "apps/nepx-be"), 0o755)
+	_ = os.WriteFile(filepath.Join(work, "apps/nepx-be/docker-compose.yml"), []byte("services:\n  nepx-be:\n    container_name: nepx-be\n    image: alpine:1\n"), 0o644)
+	runGit(t, work, "add", "-A")
+	runGit(t, work, "commit", "-m", "split nepx-be")
+	runGit(t, work, "push", "origin", "main")
+
+	// Simulate pre-upgrade server state: local clone + LastCommitSHA are already at HEAD,
+	// old-stack was never pruned, and nepx-be is stuck in failed state with empty LastDeployedHash.
+	newSHA, newMsg, err := git.SyncRepo(context.Background(), r1.RepoDir(repo.ID), origin, "main", git.Auth{Type: "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.UpdateRepositorySyncState(repo.ID, newSHA, newMsg, "", time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.CreateProject(&db.Project{
+		RepoID:      repo.ID,
+		Name:        "nepx-be",
+		Slug:        "nepx-be",
+		ComposePath: "apps/nepx-be/docker-compose.yml",
+		WatchDir:    "apps/nepx-be",
+		AutoSync:    true,
+		PullImages:  true,
+		SyncStatus:  "failed",
+		LastError:   `Conflict. The container name "/nepx-be" is already in use`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate Stello restart after update.sh with a fresh Reconciler.
+	r2 := New(dataDir, d, v, nil)
+	var mu sync.Mutex
+	var events []string
+	r2.downFn = func(_ context.Context, slug, _ string) error {
+		mu.Lock()
+		events = append(events, "down:"+slug)
+		mu.Unlock()
+		return nil
+	}
+	r2.deployFn = func(_ context.Context, opts compose.DeployOptions, w io.Writer) error {
+		_, _ = fmt.Fprintf(w, "deployed %s\n", opts.Slug)
+		mu.Lock()
+		events = append(events, "deploy:"+opts.Slug)
+		mu.Unlock()
+		return nil
+	}
+
+	r2.reconcileOnStartup(context.Background())
+
+	waitUntil(t, func() bool {
+		projs, err := d.ListProjectsByRepo(repo.ID)
+		return err == nil && len(projs) == 1 && projs[0].Slug == "nepx-be" &&
+			projs[0].SyncStatus == "synced" && projs[0].LastDeployedHash != ""
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) != 2 || events[0] != "down:old-stack" || events[1] != "deploy:nepx-be" {
+		t.Fatalf("expected [down:old-stack deploy:nepx-be], got %v", events)
 	}
 }
 

@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -114,6 +116,11 @@ func (w *streamWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+type SyncResult struct {
+	Discovered int
+	Pruned     int
+}
+
 type Reconciler struct {
 	dataDir  string
 	db       *db.DB
@@ -121,6 +128,7 @@ type Reconciler struct {
 	notifier *notify.Notifier
 	logs     *LogBroadcaster
 	deployFn func(context.Context, compose.DeployOptions, io.Writer) error
+	downFn   func(context.Context, string, string) error
 
 	repoMu sync.Map // repoID -> *sync.Mutex
 
@@ -137,6 +145,7 @@ func New(dataDir string, d *db.DB, v *crypto.Vault, n *notify.Notifier) *Reconci
 		notifier: n,
 		logs:     NewLogBroadcaster(),
 		deployFn: compose.Deploy,
+		downFn:   compose.Down,
 		running:  make(map[int64]bool),
 		pending:  make(map[int64]Trigger),
 	}
@@ -156,6 +165,7 @@ func (r *Reconciler) lockRepo(repoID int64) *sync.Mutex {
 }
 
 func (r *Reconciler) StartPoller(ctx context.Context) {
+	r.reconcileOnStartup(ctx)
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -166,6 +176,29 @@ func (r *Reconciler) StartPoller(ctx context.Context) {
 			r.pollDueRepos(ctx)
 		}
 	}
+}
+
+func (r *Reconciler) reconcileOnStartup(ctx context.Context) {
+	repos, err := r.db.ListRepositories()
+	if err != nil {
+		log.Printf("startup reconcile: list repos: %v", err)
+		return
+	}
+	for _, repo := range repos {
+		repoID := repo.ID
+		go func() {
+			pCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			defer cancel()
+			if _, err := r.SyncRepository(pCtx, repoID, "startup", false); err != nil {
+				log.Printf("startup reconcile: repo %d: %v", repoID, err)
+			}
+		}()
+	}
+}
+
+func hasLocalGitRepo(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, ".git"))
+	return err == nil
 }
 
 func (r *Reconciler) pollDueRepos(ctx context.Context) {
@@ -202,34 +235,41 @@ func (r *Reconciler) repoAuth(repo *db.Repository) (git.Auth, error) {
 }
 
 // SyncRepository checks remote HEAD (unless forceFetch), pulls changes if needed,
-// auto-discovers any new Compose projects, and selectively marks/deploys ONLY projects whose desired_hash changed.
-func (r *Reconciler) SyncRepository(ctx context.Context, repoID int64, triggerType string, forceFetch bool) (int, error) {
+// prunes projects whose compose files were removed, auto-discovers new Compose projects,
+// and selectively marks/deploys ONLY projects whose desired_hash changed.
+func (r *Reconciler) SyncRepository(ctx context.Context, repoID int64, triggerType string, forceFetch bool) (SyncResult, error) {
 	mu := r.lockRepo(repoID)
 	mu.Lock()
 	defer mu.Unlock()
 
+	var result SyncResult
 	repo, err := r.db.GetRepository(repoID)
 	if err != nil {
-		return 0, err
+		return result, err
 	}
 	auth, err := r.repoAuth(repo)
 	if err != nil {
 		_ = r.db.UpdateRepositorySyncState(repo.ID, repo.LastCommitSHA, repo.LastCommitMsg, err.Error(), time.Now())
-		return 0, err
+		return result, err
 	}
 
 	repoDir := r.RepoDir(repo.ID)
 	sha := repo.LastCommitSHA
 	msg := repo.LastCommitMsg
 
-	needFetch := forceFetch || sha == ""
+	needFetch := forceFetch || sha == "" || !hasLocalGitRepo(repoDir)
+	remoteErr := ""
 	if !needFetch {
 		remoteSHA, err := git.LSRemote(ctx, repo.URL, repo.Branch, auth)
 		if err != nil {
-			_ = r.db.UpdateRepositorySyncState(repo.ID, sha, msg, err.Error(), time.Now())
-			return 0, err
-		}
-		if remoteSHA != sha {
+			if triggerType == "startup" && hasLocalGitRepo(repoDir) {
+				log.Printf("startup reconcile: remote check failed for repo %d (continuing with local clone): %v", repo.ID, err)
+				remoteErr = err.Error()
+			} else {
+				_ = r.db.UpdateRepositorySyncState(repo.ID, sha, msg, err.Error(), time.Now())
+				return result, err
+			}
+		} else if remoteSHA != sha {
 			needFetch = true
 		}
 	}
@@ -238,24 +278,33 @@ func (r *Reconciler) SyncRepository(ctx context.Context, repoID int64, triggerTy
 		newSHA, newMsg, err := git.SyncRepo(ctx, repoDir, repo.URL, repo.Branch, auth)
 		if err != nil {
 			_ = r.db.UpdateRepositorySyncState(repo.ID, sha, msg, err.Error(), time.Now())
-			return 0, err
+			return result, err
 		}
 		sha = newSHA
 		msg = newMsg
 	}
 
-	if err := r.db.UpdateRepositorySyncState(repo.ID, sha, msg, "", time.Now()); err != nil {
-		return 0, err
+	if err := r.db.UpdateRepositorySyncState(repo.ID, sha, msg, remoteErr, time.Now()); err != nil {
+		return result, err
 	}
+
+	// Prune deleted compose stacks BEFORE auto-discovering & deploying replacements,
+	// so split/moved services with fixed container_names don't collide.
+	pruned, err := r.pruneDeletedProjects(ctx, repo)
+	if err != nil {
+		return result, err
+	}
+	result.Pruned = pruned
 
 	discovered, err := r.discoverProjects(repo)
 	if err != nil {
-		return 0, err
+		return result, err
 	}
+	result.Discovered = discovered
 
 	projects, err := r.db.ListProjectsByRepo(repo.ID)
 	if err != nil {
-		return discovered, err
+		return result, err
 	}
 	for i := range projects {
 		p := &projects[i]
@@ -291,7 +340,35 @@ func (r *Reconciler) SyncRepository(ctx context.Context, repoID int64, triggerTy
 			})
 		}
 	}
-	return discovered, nil
+	return result, nil
+}
+
+func (r *Reconciler) pruneDeletedProjects(ctx context.Context, repo *db.Repository) (int, error) {
+	projects, err := r.db.ListProjectsByRepo(repo.ID)
+	if err != nil {
+		return 0, err
+	}
+	repoDir := r.RepoDir(repo.ID)
+	pruned := 0
+	for _, p := range projects {
+		composeAbs, err := git.SafePath(repoDir, p.ComposePath)
+		if err == nil {
+			_, statErr := os.Stat(composeAbs)
+			if statErr == nil || !errors.Is(statErr, os.ErrNotExist) {
+				continue
+			}
+		}
+		if r.downFn != nil {
+			if downErr := r.downFn(ctx, p.Slug, ""); downErr != nil {
+				log.Printf("prune project %s (%s): docker down: %v", p.Name, p.Slug, downErr)
+			}
+		}
+		if delErr := r.db.DeleteProject(p.ID); delErr != nil {
+			return pruned, delErr
+		}
+		pruned++
+	}
+	return pruned, nil
 }
 
 func (r *Reconciler) discoverProjects(repo *db.Repository) (int, error) {

@@ -1,13 +1,16 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
+	"stello/internal/compose"
 	"stello/internal/db"
 	"stello/internal/git"
 	"stello/internal/reconciler"
@@ -73,8 +76,23 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	p, err := s.db.GetProject(id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	stopContainers := r.FormValue("stop_containers") == "on"
+	if stopContainers {
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		_ = compose.Down(ctx, p.Slug, "")
+	}
 	if err := s.db.DeleteProject(id); err != nil {
 		s.redirectWithFlash(w, r, "/", "err", "Delete failed: "+err.Error())
+		return
+	}
+	if stopContainers {
+		s.redirectWithFlash(w, r, "/", "ok", "Project deleted and containers stopped.")
 		return
 	}
 	s.redirectWithFlash(w, r, "/", "ok", "Project removed from Stello (running containers were left untouched).")
