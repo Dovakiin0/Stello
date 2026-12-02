@@ -1,0 +1,166 @@
+<p align="center">
+  <img src="bg.jpeg" alt="Stello" width="760">
+</p>
+
+# Stello
+
+Lightweight, single-binary Docker Compose GitOps & secrets deployment dashboard written in Go. Designed for low-resource servers.
+
+## Features
+
+- **Single Binary + SQLite (WAL):** No external database, no Node/React frontend build, minimal RAM footprint.
+- **Single Infra Repo + Auto-Discovery:** Connect one Git infrastructure repository as your single source of truth; Stello automatically scans for every `*compose*.yml` application on connect and on subsequent pushes.
+- **ArgoCD-style Selective Sync:** Tracks a deterministic SHA-256 hash of each project's Compose files and secrets. Changing one app's `docker-compose.yml` or secrets only redeploys that app.
+- **Git Webhooks + Polling:** Supports GitHub (`X-Hub-Signature-256`), Gitea (`X-Gitea-Signature`), and GitLab (`X-Gitlab-Token`) at `POST /webhooks/git` plus lightweight `git ls-remote` polling.
+- **In-Memory Per-Project Secrets (Dopbase-style):** Encrypted at rest with AES-256-GCM in SQLite. At deploy time, secrets are injected strictly into that project's `docker-compose.yml` services via `cmd.Env` and an in-memory key-name-only Compose override on `stdin` (`-f -`) — plaintext `.env` files never touch disk, and secrets are scrubbed from deployment logs.
+- **Smart Secrets Onboarding:** Detects `${VAR}` references inside your Compose files and highlights missing variables with one-click chips.
+- **Live Dashboard & SSE Logs:** Dark developer-tool UI with an expandable/retractable sidebar, live container health (`docker compose ps`), live deployment log streaming over SSE, and container log viewer.
+- **Notifications:** Discord webhooks, Telegram bots, and SMTP Email configured directly in the UI.
+
+---
+
+## Install on Linux (systemd — Recommended)
+
+Requires `curl`, `git`, and Docker Engine with the Compose plugin on the server.
+
+### One-line install from GitHub Releases
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/main/deploy/install.sh | sudo bash
+```
+
+Optional overrides (custom port, bind address, or pinned release):
+
+```bash
+# Custom port (e.g. 9090)
+curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/main/deploy/install.sh | sudo bash -s -- --port 9090
+
+# Bind localhost only behind a reverse proxy (Nginx / Caddy) + pin release tag
+curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/main/deploy/install.sh | sudo bash -s -- --addr 127.0.0.1:9090 --version v0.1.0
+```
+
+Or install from a locally built binary:
+
+```bash
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o stello ./cmd/stello
+sudo bash deploy/install.sh --port 9090 ./stello
+```
+
+To change the port later, edit `STELLO_ADDR` in `/etc/stello/stello.env` and restart:
+
+```bash
+sudo sed -i 's/^STELLO_ADDR=.*/STELLO_ADDR=0.0.0.0:9090/' /etc/stello/stello.env
+sudo systemctl restart stello
+```
+
+Manage the service:
+
+```bash
+sudo systemctl status stello
+sudo journalctl -u stello -f
+```
+
+### Clean Uninstall (systemd)
+
+Removes the `stello` systemd unit, `/usr/local/bin/stello`, `/etc/stello`, `/var/lib/stello`, and the `stello` system user (deployed application containers are left untouched):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/main/deploy/uninstall.sh | sudo bash
+```
+
+To keep your SQLite database, master key, and cloned repo at `/var/lib/stello`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/main/deploy/uninstall.sh | sudo bash -s -- --keep-data
+```
+
+---
+
+## Docker & Docker Compose Setup
+
+If you prefer running Stello inside a container instead of systemd:
+
+> **Important:** Mount the data directory at the **exact same path** on both host and container (`/var/lib/stello:/var/lib/stello`). Because Stello talks to the host Docker socket, any relative bind mount inside a deployed `docker-compose.yml` (such as `./nginx.conf:/etc/nginx/nginx.conf`) is resolved by the host Docker daemon using that path.
+
+### Using Docker Compose
+
+```bash
+git clone https://github.com/Dovakiin0/Stello.git
+cd Stello
+sudo mkdir -p /var/lib/stello
+docker compose up -d --build
+
+# Or expose on a custom host port (e.g. 9090)
+STELLO_PORT=9090 docker compose up -d --build
+```
+
+### Using `docker run`
+
+```bash
+sudo mkdir -p /var/lib/stello
+docker build -t stello:latest .
+docker run -d \
+  --name stello \
+  --restart unless-stopped \
+  -p 8080:8080 \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /var/lib/stello:/var/lib/stello \
+  stello:latest
+```
+
+Open `http://<server-ip>:8080` to create your admin account, connect your infra repo, and configure any required secrets.
+
+---
+
+## Local Development
+
+Requirements: Go 1.26+, `git`, and Docker with the Compose plugin.
+
+```bash
+go build -o stello ./cmd/stello
+./stello --addr :8080 --data-dir ./data
+```
+
+Run tests:
+
+```bash
+go vet ./...
+go test -count=1 ./...
+```
+
+---
+
+## Publishing GitHub Releases
+
+Push a version tag matching `v*` to trigger [`.github/workflows/release.yml`](.github/workflows/release.yml), which tests the codebase, builds static binaries (`linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`) with `checksums.txt`, and publishes a GitHub Release:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+---
+
+## Configuration
+
+| Flag | Env Var | Default | Description |
+|---|---|---|---|
+| `--addr` | `STELLO_ADDR` | `:8080` | HTTP listen address |
+| `--data-dir` | `STELLO_DATA_DIR` | `./data` | Directory for `stello.db`, `master.key`, and cloned repo |
+| `--base-url` | `STELLO_BASE_URL` | *(auto from request)* | Public base URL displayed for Git webhook endpoints |
+| `--version` | — | — | Print version and exit |
+| — | `STELLO_MASTER_KEY` | *(auto-generated `master.key`)* | Optional 64-hex-char AES-256 master encryption key |
+
+## Infra Repository Layout
+
+Use standard `docker-compose.yml` files — no custom manifest format required:
+
+```text
+infra-repo/
+├── apps/
+│   ├── api/
+│   │   ├── docker-compose.yml
+│   │   └── nginx.conf
+│   └── web/
+│       └── docker-compose.yml
+```

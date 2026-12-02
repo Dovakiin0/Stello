@@ -1,0 +1,21 @@
+[Unit]
+Description=Stello — Lightweight Docker Compose GitOps & Secrets Manager
+Documentation=https://github.com/Dovakiin0/Stello
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+User=stello
+Group=docker
+ExecStart=/usr/local/bin/stello --data-dir /var/lib/stello
+EnvironmentFile=-/etc/stello/stello.env
+WorkingDirectory=/var/lib/stello
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=65536
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

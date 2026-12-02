@@ -1,0 +1,51 @@
+{{define "content"}}
+<div class="page-head">
+  <div>
+    <h1>Settings</h1>
+    <p class="muted">Instance storage, encryption vault, and admin password.</p>
+  </div>
+</div>
+
+<div class="grid-2">
+  <div class="card stack">
+    <h2>Instance &amp; vault</h2>
+    <div class="kv">
+      <div><span class="meta-k">Listen address</span><code class="mono">{{.Addr}}</code></div>
+      <div><span class="meta-k">Data directory</span><code class="mono">{{.DataDir}}</code></div>
+      <div><span class="meta-k">SQLite database</span><code class="mono">{{.DataDir}}/stello.db</code></div>
+      <div>
+        <span class="meta-k">Master encryption key</span>
+        {{if .UsingEnvKey}}
+          <code>STELLO_MASTER_KEY (env)</code>
+        {{else}}
+          <code class="mono">{{.KeyPath}}</code>
+        {{end}}
+      </div>
+    </div>
+    <div class="notice">
+      All per-project secrets, Git credentials, and notification configs are encrypted with AES-256-GCM before storage in SQLite. Back up your master key alongside <code>stello.db</code>.
+    </div>
+  </div>
+
+  <div class="card stack">
+    <h2>Change admin password</h2>
+    <form method="post" action="/settings/password" class="stack">
+      <label class="field">
+        <span>Current password</span>
+        <input type="password" name="current_password" required autocomplete="current-password">
+      </label>
+      <label class="field">
+        <span>New password (min 8 characters)</span>
+        <input type="password" name="new_password" minlength="8" required autocomplete="new-password">
+      </label>
+      <label class="field">
+        <span>Confirm new password</span>
+        <input type="password" name="confirm_password" minlength="8" required autocomplete="new-password">
+      </label>
+      <div class="modal-foot">
+        <button type="submit" class="btn btn-primary">Update password</button>
+      </div>
+    </form>
+  </div>
+</div>
+{{end}}

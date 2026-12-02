@@ -1,0 +1,266 @@
+{{define "content"}}
+<div class="page-head">
+  <div>
+    <div class="breadcrumb"><a href="/">Applications</a> / <span>{{.Project.Name}}</span></div>
+    <div class="title-row">
+      <h1>{{.Project.Name}}</h1>
+      <span class="pill pill-{{.Project.SyncStatus}}">{{statusLabel .Project.SyncStatus}}</span>
+      <span class="pill pill-{{.Health.Overall}}">{{.Health.Overall}}</span>
+    </div>
+    <p class="muted mono small">{{.Repo.Name}} ({{.Repo.Branch}}) · {{.Project.ComposePath}} · commit {{shortSHA .Project.LastDeployedSHA}}</p>
+  </div>
+  <div class="actions">
+    <form method="post" action="/projects/{{.Project.ID}}/sync" class="inline-form">
+      <button type="submit" class="btn btn-primary">Sync now</button>
+    </form>
+  </div>
+</div>
+
+{{if .Project.LastError}}
+  <div class="flash flash-err">{{.Project.LastError}}</div>
+{{end}}
+
+<div class="tabs">
+  <a href="/projects/{{.Project.ID}}?tab=services" class="tab {{if eq .Tab "services"}}active{{end}}">Services ({{len .Health.Containers}})</a>
+  <a href="/projects/{{.Project.ID}}?tab=secrets" class="tab {{if eq .Tab "secrets"}}active{{end}}">Secrets ({{len .Secrets}}){{if .MissingVars}} <span class="tab-dot"></span>{{end}}</a>
+  <a href="/projects/{{.Project.ID}}?tab=deployments" class="tab {{if eq .Tab "deployments"}}active{{end}}">Deployments ({{len .Deployments}})</a>
+  <a href="/projects/{{.Project.ID}}?tab=yaml" class="tab {{if eq .Tab "yaml"}}active{{end}}">Compose YAML</a>
+  <a href="/projects/{{.Project.ID}}?tab=settings" class="tab {{if eq .Tab "settings"}}active{{end}}">Settings</a>
+</div>
+
+{{if eq .Tab "services"}}
+  <div class="card">
+    {{if .Health.Containers}}
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Service</th>
+          <th>Container</th>
+          <th>Image</th>
+          <th>State</th>
+          <th>Health / Status</th>
+          <th>Ports</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Health.Containers}}
+        <tr>
+          <td class="mono">{{.Service}}</td>
+          <td class="mono small">{{.Name}}</td>
+          <td class="mono small">{{.Image}}</td>
+          <td><span class="pill pill-{{if eq .State "running"}}healthy{{else}}stopped{{end}}">{{.State}}</span></td>
+          <td class="small">{{if .Health}}{{.Health}} · {{end}}{{.Status}}</td>
+          <td class="mono small">{{.Ports}}</td>
+          <td class="right">
+            <button type="button" class="btn btn-xs btn-secondary" onclick="viewServiceLogs({{$.Project.ID}}, '{{.Service}}')">Logs</button>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+    {{else}}
+      <div class="empty-inline">
+        <p class="muted">No containers running for <code>{{.Project.Slug}}</code> yet. Click <strong>Sync now</strong> to deploy.</p>
+      </div>
+    {{end}}
+  </div>
+
+  <div id="svc-logs-box" class="card hidden" style="margin-top:16px;">
+    <div class="modal-head">
+      <h3 id="svc-logs-title">Container logs</h3>
+      <button type="button" class="btn btn-xs btn-ghost" onclick="document.getElementById('svc-logs-box').classList.add('hidden')">Close</button>
+    </div>
+    <pre id="svc-logs-pre" class="terminal"></pre>
+  </div>
+{{end}}
+
+{{if eq .Tab "secrets"}}
+  {{if .MissingVars}}
+  <div class="card notice-warn" style="margin-bottom:16px;">
+    <div class="modal-head">
+      <div>
+        <h3>Detected in {{.Project.ComposePath}}</h3>
+        <p class="muted small">Click a variable below to prefill its key and set its value.</p>
+      </div>
+    </div>
+    <div class="chip-row">
+      {{range .MissingVars}}
+        <button type="button" class="var-chip" onclick="prefillSecretKey('{{.}}')">+ {{.}}</button>
+      {{end}}
+    </div>
+  </div>
+  {{end}}
+
+  <div class="card" style="margin-bottom:16px;">
+    <div class="modal-head">
+      <div>
+        <h2>Per-project secrets</h2>
+        <p class="muted small">Encrypted with AES-256-GCM in SQLite and injected into this project's services in memory (never written to <code>.env</code>).</p>
+      </div>
+      <button type="button" class="btn btn-secondary btn-sm" onclick="openModal('bulk-secrets-modal')">Bulk paste .env</button>
+    </div>
+
+    <form method="post" action="/projects/{{.Project.ID}}/secrets" class="secret-add-form">
+      <input type="text" id="secret-key-input" name="key" placeholder="SECRET_KEY" pattern="[A-Za-z_][A-Za-z0-9_]*" required class="mono">
+      <input type="password" id="secret-val-input" name="value" placeholder="Secret value" required>
+      <label class="check"><input type="checkbox" name="redeploy" checked> Redeploy now</label>
+      <button type="submit" class="btn btn-primary btn-sm">Save secret</button>
+    </form>
+  </div>
+
+  <div class="card">
+    {{if .Secrets}}
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Key</th>
+          <th>Value</th>
+          <th>Updated</th>
+          <th class="right">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Secrets}}
+        <tr>
+          <td class="mono">{{.Key}}</td>
+          <td class="mono" id="sec-val-{{.ID}}">••••••••••••</td>
+          <td class="muted small">{{.UpdatedAt.Local.Format "2006-01-02 15:04"}}</td>
+          <td class="right actions-cell">
+            <button type="button" class="btn btn-xs btn-secondary" onclick="revealSecret({{$.Project.ID}}, {{.ID}}, this)">Reveal</button>
+            <form method="post" action="/projects/{{$.Project.ID}}/secrets/{{.ID}}/delete" class="inline-form" onsubmit="return confirm('Delete secret {{.Key}}?')">
+              <button type="submit" class="btn btn-xs btn-danger">Delete</button>
+            </form>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+    {{else}}
+      <div class="empty-inline"><p class="muted">No secrets stored for this project yet.</p></div>
+    {{end}}
+  </div>
+
+  <dialog id="bulk-secrets-modal" class="modal">
+    <form method="post" action="/projects/{{.Project.ID}}/secrets/bulk" class="stack">
+      <div class="modal-head">
+        <h2>Bulk import .env</h2>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('bulk-secrets-modal')">✕</button>
+      </div>
+      <p class="muted small">Paste standard <code>KEY=VALUE</code> lines. Comments (#) and blank lines are ignored. Existing keys are overwritten.</p>
+      <textarea name="env_text" rows="10" class="mono" placeholder="DATABASE_URL=postgres://...&#10;STRIPE_KEY=sk_live_..." required></textarea>
+      <label class="check"><input type="checkbox" name="redeploy" checked> Redeploy project after import</label>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" onclick="closeModal('bulk-secrets-modal')">Cancel</button>
+        <button type="submit" class="btn btn-primary">Import secrets</button>
+      </div>
+    </form>
+  </dialog>
+{{end}}
+
+{{if eq .Tab "deployments"}}
+  <div class="deploy-split">
+    <div class="card">
+      <h3>History</h3>
+      {{if .Deployments}}
+      <div class="dep-list">
+        {{range .Deployments}}
+        <a href="/projects/{{$.Project.ID}}?tab=deployments&dep={{.ID}}" class="dep-item {{if and $.ActiveDep (eq $.ActiveDep.ID .ID)}}active{{end}}">
+          <div class="dep-top">
+            <span class="pill pill-{{if eq .Status "succeeded"}}healthy{{else if eq .Status "running"}}syncing{{else}}failed{{end}}">{{.Status}}</span>
+            <span class="muted small">{{durStr .StartedAt .FinishedAt}}</span>
+          </div>
+          <div class="small">{{.TriggerType}} {{if .TriggerDetail}}· {{.TriggerDetail}}{{end}}</div>
+          <div class="muted mono small">#{{.ID}} · {{shortSHA .CommitSHA}} · {{.StartedAt.Local.Format "Jan 02 15:04:05"}}</div>
+        </a>
+        {{end}}
+      </div>
+      {{else}}
+        <p class="muted small">No deployments yet.</p>
+      {{end}}
+    </div>
+
+    <div class="card">
+      {{if .ActiveDep}}
+        <div class="modal-head">
+          <div>
+            <h3>Deployment #{{.ActiveDep.ID}}</h3>
+            <p class="muted small">{{.ActiveDep.TriggerType}} {{if .ActiveDep.TriggerDetail}}— {{.ActiveDep.TriggerDetail}}{{end}}</p>
+          </div>
+          <span id="dep-live-pill" class="pill pill-{{if eq .ActiveDep.Status "succeeded"}}healthy{{else if eq .ActiveDep.Status "running"}}syncing{{else}}failed{{end}}">{{.ActiveDep.Status}}</span>
+        </div>
+        {{if eq .ActiveDep.Status "running"}}
+          <pre id="deploy-log-term" class="terminal" data-sse-url="/projects/{{.Project.ID}}/deployments/{{.ActiveDep.ID}}/stream">Connecting to live stream…</pre>
+        {{else}}
+          <pre id="deploy-log-term" class="terminal">{{.ActiveDep.LogOutput}}</pre>
+        {{end}}
+      {{else}}
+        <p class="muted">Select a deployment or click <strong>Sync now</strong>.</p>
+      {{end}}
+    </div>
+  </div>
+{{end}}
+
+{{if eq .Tab "yaml"}}
+  <div class="card">
+    <div class="modal-head">
+      <h3>{{.Project.ComposePath}}</h3>
+      {{if .ComposeServices}}<span class="muted small">Services: {{range $i, $s := .ComposeServices}}{{if $i}}, {{end}}<code>{{$s}}</code>{{end}}</span>{{end}}
+    </div>
+    {{if .ComposeYAML}}
+      <pre class="terminal">{{.ComposeYAML}}</pre>
+    {{else}}
+      <p class="muted">Compose file not found in local repo clone yet. Try syncing the repository.</p>
+    {{end}}
+  </div>
+{{end}}
+
+{{if eq .Tab "settings"}}
+  <div class="card">
+    <form method="post" action="/projects/{{.Project.ID}}/update" class="stack">
+      <div class="grid-2">
+        <label class="field">
+          <span>Application name</span>
+          <input type="text" name="name" value="{{.Project.Name}}" required>
+        </label>
+        <label class="field">
+          <span>Compose project slug (immutable)</span>
+          <input type="text" value="{{.Project.Slug}}" disabled class="mono">
+        </label>
+      </div>
+
+      <div class="grid-2">
+        <label class="field">
+          <span>Compose file path</span>
+          <input type="text" name="compose_path" value="{{.Project.ComposePath}}" required class="mono">
+        </label>
+        <label class="field">
+          <span>Watch directory</span>
+          <input type="text" name="watch_dir" value="{{.Project.WatchDir}}" placeholder="." class="mono">
+        </label>
+      </div>
+
+      <div class="checks">
+        <label class="check"><input type="checkbox" name="auto_sync" {{if .Project.AutoSync}}checked{{end}}> Auto-sync on Git or secret changes</label>
+        <label class="check"><input type="checkbox" name="pull_images" {{if .Project.PullImages}}checked{{end}}> Pull images on deploy</label>
+      </div>
+
+      <div class="modal-foot">
+        <button type="submit" class="btn btn-primary">Save settings</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="card danger-zone" style="margin-top:16px;">
+    <div class="modal-head">
+      <div>
+        <h3>Remove application</h3>
+        <p class="muted small">Removes this project and its encrypted secrets from Stello. Running Docker containers are not stopped.</p>
+      </div>
+      <form method="post" action="/projects/{{.Project.ID}}/delete" onsubmit="return confirm('Delete {{.Project.Name}} and all its secrets from Stello?')">
+        <button type="submit" class="btn btn-danger">Delete project</button>
+      </form>
+    </div>
+  </div>
+{{end}}
+{{end}}

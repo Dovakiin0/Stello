@@ -1,0 +1,17 @@
+# Built binaries & release artifacts
+/stello
+/dist/
+
+# Local runtime state & secrets
+/data/
+/payload.json
+*.db
+*.db-wal
+*.db-shm
+master.key
+
+# Local editor / agent metadata
+.agents/
+.taste-skill/
+skills-lock.json
+.DS_Store

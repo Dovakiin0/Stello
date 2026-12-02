@@ -1,0 +1,537 @@
+package db
+
+import (
+	"database/sql"
+	"time"
+)
+
+// --- Users & Sessions ---
+
+func (d *DB) UserCount() (int, error) {
+	var n int
+	err := d.conn.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n)
+	return n, err
+}
+
+func (d *DB) CreateUser(username, passwordHash string) (int64, error) {
+	res, err := d.conn.Exec(
+		`INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)`,
+		username, passwordHash, time.Now().UTC(),
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (d *DB) GetUserByUsername(username string) (*User, error) {
+	u := &User{}
+	err := d.conn.QueryRow(
+		`SELECT id, username, password_hash, created_at FROM users WHERE username = ?`, username,
+	).Scan(&u.ID, &u.Username, &u.PasswordHash, &u.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+func (d *DB) UpdateUserPassword(userID int64, passwordHash string) error {
+	_, err := d.conn.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, passwordHash, userID)
+	return err
+}
+
+func (d *DB) CreateSession(tokenHash string, userID int64, expiresAt time.Time) error {
+	_, err := d.conn.Exec(`DELETE FROM sessions WHERE expires_at < ?`, time.Now().UTC())
+	if err != nil {
+		return err
+	}
+	_, err = d.conn.Exec(
+		`INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)`,
+		tokenHash, userID, expiresAt.UTC(),
+	)
+	return err
+}
+
+func (d *DB) GetSessionUser(tokenHash string) (*User, error) {
+	u := &User{}
+	err := d.conn.QueryRow(`
+		SELECT u.id, u.username, u.password_hash, u.created_at
+		FROM sessions s
+		JOIN users u ON u.id = s.user_id
+		WHERE s.token_hash = ? AND s.expires_at > ?`,
+		tokenHash, time.Now().UTC(),
+	).Scan(&u.ID, &u.Username, &u.PasswordHash, &u.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return u, nil
+}
+
+func (d *DB) DeleteSession(tokenHash string) error {
+	_, err := d.conn.Exec(`DELETE FROM sessions WHERE token_hash = ?`, tokenHash)
+	return err
+}
+
+// --- Repositories ---
+
+func (d *DB) CreateRepository(r *Repository) (int64, error) {
+	res, err := d.conn.Exec(`
+		INSERT INTO repositories (name, url, branch, auth_type, auth_secret_enc, webhook_secret_enc, poll_interval_sec, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.Name, r.URL, r.Branch, r.AuthType, r.AuthSecretEnc, r.WebhookSecretEnc, r.PollIntervalSec, time.Now().UTC(),
+	)
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	r.ID = id
+	return id, err
+}
+
+func (d *DB) UpdateRepository(r *Repository) error {
+	_, err := d.conn.Exec(`
+		UPDATE repositories
+		SET name = ?, url = ?, branch = ?, auth_type = ?, auth_secret_enc = ?, webhook_secret_enc = ?, poll_interval_sec = ?
+		WHERE id = ?`,
+		r.Name, r.URL, r.Branch, r.AuthType, r.AuthSecretEnc, r.WebhookSecretEnc, r.PollIntervalSec, r.ID,
+	)
+	return err
+}
+
+func (d *DB) UpdateRepositorySyncState(id int64, sha, msg, lastErr string, polledAt time.Time) error {
+	_, err := d.conn.Exec(`
+		UPDATE repositories
+		SET last_commit_sha = ?, last_commit_msg = ?, last_error = ?, last_polled_at = ?
+		WHERE id = ?`,
+		sha, msg, lastErr, polledAt.UTC(), id,
+	)
+	return err
+}
+
+func (d *DB) DeleteRepository(id int64) error {
+	_, err := d.conn.Exec(`DELETE FROM repositories WHERE id = ?`, id)
+	return err
+}
+
+func (d *DB) DeleteAllRepositories() error {
+	_, err := d.conn.Exec(`DELETE FROM repositories`)
+	return err
+}
+
+func (d *DB) GetRepository(id int64) (*Repository, error) {
+	r := &Repository{}
+	var polled sql.NullTime
+	err := d.conn.QueryRow(`
+		SELECT id, name, url, branch, auth_type, auth_secret_enc, webhook_secret_enc, poll_interval_sec,
+		       last_commit_sha, last_commit_msg, last_polled_at, last_error, created_at
+		FROM repositories WHERE id = ?`, id,
+	).Scan(&r.ID, &r.Name, &r.URL, &r.Branch, &r.AuthType, &r.AuthSecretEnc, &r.WebhookSecretEnc,
+		&r.PollIntervalSec, &r.LastCommitSHA, &r.LastCommitMsg, &polled, &r.LastError, &r.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	if polled.Valid {
+		t := polled.Time
+		r.LastPolledAt = &t
+	}
+	return r, nil
+}
+
+func (d *DB) GetPrimaryRepository() (*Repository, error) {
+	r := &Repository{}
+	var polled sql.NullTime
+	err := d.conn.QueryRow(`
+		SELECT id, name, url, branch, auth_type, auth_secret_enc, webhook_secret_enc, poll_interval_sec,
+		       last_commit_sha, last_commit_msg, last_polled_at, last_error, created_at
+		FROM repositories ORDER BY id ASC LIMIT 1`,
+	).Scan(&r.ID, &r.Name, &r.URL, &r.Branch, &r.AuthType, &r.AuthSecretEnc, &r.WebhookSecretEnc,
+		&r.PollIntervalSec, &r.LastCommitSHA, &r.LastCommitMsg, &polled, &r.LastError, &r.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	if polled.Valid {
+		t := polled.Time
+		r.LastPolledAt = &t
+	}
+	return r, nil
+}
+
+func (d *DB) ListRepositories() ([]Repository, error) {
+	rows, err := d.conn.Query(`
+		SELECT id, name, url, branch, auth_type, auth_secret_enc, webhook_secret_enc, poll_interval_sec,
+		       last_commit_sha, last_commit_msg, last_polled_at, last_error, created_at
+		FROM repositories ORDER BY name ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Repository
+	for rows.Next() {
+		var r Repository
+		var polled sql.NullTime
+		if err := rows.Scan(&r.ID, &r.Name, &r.URL, &r.Branch, &r.AuthType, &r.AuthSecretEnc, &r.WebhookSecretEnc,
+			&r.PollIntervalSec, &r.LastCommitSHA, &r.LastCommitMsg, &polled, &r.LastError, &r.CreatedAt); err != nil {
+			return nil, err
+		}
+		if polled.Valid {
+			t := polled.Time
+			r.LastPolledAt = &t
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// --- Projects ---
+
+func (d *DB) CreateProject(p *Project) (int64, error) {
+	res, err := d.conn.Exec(`
+		INSERT INTO projects (repo_id, name, slug, compose_path, watch_dir, auto_sync, pull_images,
+		                      desired_hash, last_deployed_hash, last_deployed_sha, sync_status, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.RepoID, p.Name, p.Slug, p.ComposePath, p.WatchDir, boolInt(p.AutoSync), boolInt(p.PullImages),
+		p.DesiredHash, p.LastDeployedHash, p.LastDeployedSHA, p.SyncStatus, time.Now().UTC(),
+	)
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	p.ID = id
+	return id, err
+}
+
+func (d *DB) UpdateProject(p *Project) error {
+	_, err := d.conn.Exec(`
+		UPDATE projects
+		SET name = ?, compose_path = ?, watch_dir = ?, auto_sync = ?, pull_images = ?
+		WHERE id = ?`,
+		p.Name, p.ComposePath, p.WatchDir, boolInt(p.AutoSync), boolInt(p.PullImages), p.ID,
+	)
+	return err
+}
+
+func (d *DB) UpdateProjectSyncState(id int64, desiredHash, deployedHash, deployedSHA, status, lastErr string, syncedAt *time.Time) error {
+	_, err := d.conn.Exec(`
+		UPDATE projects
+		SET desired_hash = ?, last_deployed_hash = ?, last_deployed_sha = ?, sync_status = ?, last_error = ?, last_synced_at = ?
+		WHERE id = ?`,
+		desiredHash, deployedHash, deployedSHA, status, lastErr, syncedAt, id,
+	)
+	return err
+}
+
+func (d *DB) UpdateProjectDesiredAndStatus(id int64, desiredHash, status string) error {
+	_, err := d.conn.Exec(`UPDATE projects SET desired_hash = ?, sync_status = ? WHERE id = ?`, desiredHash, status, id)
+	return err
+}
+
+func (d *DB) UpdateProjectStatus(id int64, status, lastErr string) error {
+	_, err := d.conn.Exec(`UPDATE projects SET sync_status = ?, last_error = ? WHERE id = ?`, status, lastErr, id)
+	return err
+}
+
+func (d *DB) DeleteProject(id int64) error {
+	_, err := d.conn.Exec(`DELETE FROM projects WHERE id = ?`, id)
+	return err
+}
+
+func (d *DB) GetProject(id int64) (*Project, error) {
+	return d.scanProjectRow(d.conn.QueryRow(`
+		SELECT p.id, p.repo_id, p.name, p.slug, p.compose_path, p.watch_dir, p.auto_sync, p.pull_images,
+		       p.desired_hash, p.last_deployed_hash, p.last_deployed_sha,
+		       p.sync_status, p.last_synced_at, p.last_error, p.created_at,
+		       r.name, r.branch, (SELECT COUNT(*) FROM secrets s WHERE s.project_id = p.id)
+		FROM projects p
+		JOIN repositories r ON r.id = p.repo_id
+		WHERE p.id = ?`, id))
+}
+
+func (d *DB) ListProjects() ([]Project, error) {
+	return d.listProjectsQuery(`
+		SELECT p.id, p.repo_id, p.name, p.slug, p.compose_path, p.watch_dir, p.auto_sync, p.pull_images,
+		       p.desired_hash, p.last_deployed_hash, p.last_deployed_sha,
+		       p.sync_status, p.last_synced_at, p.last_error, p.created_at,
+		       r.name, r.branch, (SELECT COUNT(*) FROM secrets s WHERE s.project_id = p.id)
+		FROM projects p
+		JOIN repositories r ON r.id = p.repo_id
+		ORDER BY p.name ASC`)
+}
+
+func (d *DB) ListProjectsByRepo(repoID int64) ([]Project, error) {
+	return d.listProjectsQuery(`
+		SELECT p.id, p.repo_id, p.name, p.slug, p.compose_path, p.watch_dir, p.auto_sync, p.pull_images,
+		       p.desired_hash, p.last_deployed_hash, p.last_deployed_sha,
+		       p.sync_status, p.last_synced_at, p.last_error, p.created_at,
+		       r.name, r.branch, (SELECT COUNT(*) FROM secrets s WHERE s.project_id = p.id)
+		FROM projects p
+		JOIN repositories r ON r.id = p.repo_id
+		WHERE p.repo_id = ?
+		ORDER BY p.name ASC`, repoID)
+}
+
+func (d *DB) listProjectsQuery(query string, args ...any) ([]Project, error) {
+	rows, err := d.conn.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Project
+	for rows.Next() {
+		p, err := d.scanProjectRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *p)
+	}
+	return out, rows.Err()
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func (d *DB) scanProjectRow(sc rowScanner) (*Project, error) {
+	var p Project
+	var autoInt, pullInt int
+	var synced sql.NullTime
+	err := sc.Scan(
+		&p.ID, &p.RepoID, &p.Name, &p.Slug, &p.ComposePath, &p.WatchDir, &autoInt, &pullInt,
+		&p.DesiredHash, &p.LastDeployedHash, &p.LastDeployedSHA,
+		&p.SyncStatus, &synced, &p.LastError, &p.CreatedAt,
+		&p.RepoName, &p.RepoBranch, &p.SecretCount,
+	)
+	if err != nil {
+		return nil, err
+	}
+	p.AutoSync = autoInt == 1
+	p.PullImages = pullInt == 1
+	if synced.Valid {
+		t := synced.Time
+		p.LastSyncedAt = &t
+	}
+	return &p, nil
+}
+
+// --- Secrets (strictly per-project) ---
+
+func (d *DB) ListSecrets(projectID int64) ([]Secret, error) {
+	rows, err := d.conn.Query(`
+		SELECT id, project_id, key, value_enc, updated_at
+		FROM secrets WHERE project_id = ? ORDER BY key ASC`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Secret
+	for rows.Next() {
+		var s Secret
+		if err := rows.Scan(&s.ID, &s.ProjectID, &s.Key, &s.ValueEnc, &s.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) GetSecret(projectID, secretID int64) (*Secret, error) {
+	var s Secret
+	err := d.conn.QueryRow(`
+		SELECT id, project_id, key, value_enc, updated_at
+		FROM secrets WHERE id = ? AND project_id = ?`, secretID, projectID,
+	).Scan(&s.ID, &s.ProjectID, &s.Key, &s.ValueEnc, &s.UpdatedAt)
+	if err != nil {
+		return nil, err
+	}
+	return &s, nil
+}
+
+func (d *DB) UpsertSecret(projectID int64, key, valueEnc string) error {
+	_, err := d.conn.Exec(`
+		INSERT INTO secrets (project_id, key, value_enc, updated_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(project_id, key) DO UPDATE SET value_enc = excluded.value_enc, updated_at = excluded.updated_at`,
+		projectID, key, valueEnc, time.Now().UTC(),
+	)
+	return err
+}
+
+func (d *DB) UpsertSecretsBulk(projectID int64, items []Secret) error {
+	tx, err := d.conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().UTC()
+	stmt, err := tx.Prepare(`
+		INSERT INTO secrets (project_id, key, value_enc, updated_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(project_id, key) DO UPDATE SET value_enc = excluded.value_enc, updated_at = excluded.updated_at`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for _, item := range items {
+		if _, err := stmt.Exec(projectID, item.Key, item.ValueEnc, now); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (d *DB) DeleteSecret(projectID, secretID int64) error {
+	_, err := d.conn.Exec(`DELETE FROM secrets WHERE id = ? AND project_id = ?`, secretID, projectID)
+	return err
+}
+
+// --- Deployments ---
+
+func (d *DB) CreateDeployment(dep *Deployment) (int64, error) {
+	res, err := d.conn.Exec(`
+		INSERT INTO deployments (project_id, trigger_type, trigger_detail, commit_sha, status, log_output, started_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		dep.ProjectID, dep.TriggerType, dep.TriggerDetail, dep.CommitSHA, dep.Status, dep.LogOutput, dep.StartedAt.UTC(),
+	)
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	dep.ID = id
+	return id, err
+}
+
+func (d *DB) FinishDeployment(id, projectID int64, status, logOutput string, finishedAt time.Time) error {
+	if _, err := d.conn.Exec(`
+		UPDATE deployments SET status = ?, log_output = ?, finished_at = ? WHERE id = ?`,
+		status, logOutput, finishedAt.UTC(), id,
+	); err != nil {
+		return err
+	}
+	// Keep the most recent 50 deployments per project to stay tiny on low-resource servers.
+	_, err := d.conn.Exec(`
+		DELETE FROM deployments
+		WHERE project_id = ? AND id NOT IN (
+			SELECT id FROM deployments WHERE project_id = ? ORDER BY id DESC LIMIT 50
+		)`, projectID, projectID)
+	return err
+}
+
+func (d *DB) GetDeployment(id int64) (*Deployment, error) {
+	var dep Deployment
+	var finished sql.NullTime
+	err := d.conn.QueryRow(`
+		SELECT id, project_id, trigger_type, trigger_detail, commit_sha, status, log_output, started_at, finished_at
+		FROM deployments WHERE id = ?`, id,
+	).Scan(&dep.ID, &dep.ProjectID, &dep.TriggerType, &dep.TriggerDetail, &dep.CommitSHA,
+		&dep.Status, &dep.LogOutput, &dep.StartedAt, &finished)
+	if err != nil {
+		return nil, err
+	}
+	if finished.Valid {
+		t := finished.Time
+		dep.FinishedAt = &t
+	}
+	return &dep, nil
+}
+
+func (d *DB) ListDeployments(projectID int64, limit int) ([]Deployment, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := d.conn.Query(`
+		SELECT id, project_id, trigger_type, trigger_detail, commit_sha, status, log_output, started_at, finished_at
+		FROM deployments WHERE project_id = ? ORDER BY id DESC LIMIT ?`, projectID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Deployment
+	for rows.Next() {
+		var dep Deployment
+		var finished sql.NullTime
+		if err := rows.Scan(&dep.ID, &dep.ProjectID, &dep.TriggerType, &dep.TriggerDetail, &dep.CommitSHA,
+			&dep.Status, &dep.LogOutput, &dep.StartedAt, &finished); err != nil {
+			return nil, err
+		}
+		if finished.Valid {
+			t := finished.Time
+			dep.FinishedAt = &t
+		}
+		out = append(out, dep)
+	}
+	return out, rows.Err()
+}
+
+// --- Notification Channels ---
+
+func (d *DB) CreateNotificationChannel(ch *NotificationChannel) (int64, error) {
+	res, err := d.conn.Exec(`
+		INSERT INTO notification_channels (name, type, config_enc, events, enabled, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		ch.Name, ch.Type, ch.ConfigEnc, ch.Events, boolInt(ch.Enabled), time.Now().UTC(),
+	)
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	ch.ID = id
+	return id, err
+}
+
+func (d *DB) GetNotificationChannel(id int64) (*NotificationChannel, error) {
+	var ch NotificationChannel
+	var enabled int
+	err := d.conn.QueryRow(`
+		SELECT id, name, type, config_enc, events, enabled, created_at
+		FROM notification_channels WHERE id = ?`, id,
+	).Scan(&ch.ID, &ch.Name, &ch.Type, &ch.ConfigEnc, &ch.Events, &enabled, &ch.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	ch.Enabled = enabled == 1
+	return &ch, nil
+}
+
+func (d *DB) ListNotificationChannels() ([]NotificationChannel, error) {
+	rows, err := d.conn.Query(`
+		SELECT id, name, type, config_enc, events, enabled, created_at
+		FROM notification_channels ORDER BY id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []NotificationChannel
+	for rows.Next() {
+		var ch NotificationChannel
+		var enabled int
+		if err := rows.Scan(&ch.ID, &ch.Name, &ch.Type, &ch.ConfigEnc, &ch.Events, &enabled, &ch.CreatedAt); err != nil {
+			return nil, err
+		}
+		ch.Enabled = enabled == 1
+		out = append(out, ch)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) ToggleNotificationChannel(id int64) error {
+	_, err := d.conn.Exec(`UPDATE notification_channels SET enabled = 1 - enabled WHERE id = ?`, id)
+	return err
+}
+
+func (d *DB) DeleteNotificationChannel(id int64) error {
+	_, err := d.conn.Exec(`DELETE FROM notification_channels WHERE id = ?`, id)
+	return err
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}

@@ -1,0 +1,230 @@
+{{define "content"}}
+{{if not .Repo}}
+  <div class="page-head">
+    <div>
+      <h1>Set up your deployment workspace</h1>
+      <p class="muted">Connect one Git infrastructure repository. Stello auto-detects every Compose stack inside it.</p>
+    </div>
+  </div>
+
+  <div class="stepper" aria-label="Onboarding progress">
+    <div class="step step-active">
+      <span class="step-num">1</span>
+      <div>
+        <div class="step-title">Connect infra repo</div>
+        <div class="step-sub">Source of truth</div>
+      </div>
+    </div>
+    <div class="step">
+      <span class="step-num">2</span>
+      <div>
+        <div class="step-title">Auto-create apps</div>
+        <div class="step-sub">Scan compose files</div>
+      </div>
+    </div>
+    <div class="step">
+      <span class="step-num">3</span>
+      <div>
+        <div class="step-title">Add secrets</div>
+        <div class="step-sub">Optional per-app env</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="onboard-grid">
+    <div class="card">
+      <h2>Connect infra repository</h2>
+      <p class="muted small" style="margin-bottom:1rem;">Enter your repository URL and credentials. Stello will clone it and register all <code>*compose*.yml</code> applications automatically.</p>
+      <form method="post" action="/repo" class="stack">
+        <div class="grid-2">
+          <label class="field">
+            <span>Repository name</span>
+            <input type="text" name="name" value="infra" required>
+          </label>
+          <label class="field">
+            <span>Branch</span>
+            <input type="text" name="branch" value="main" required>
+          </label>
+        </div>
+        <label class="field">
+          <span>Git URL (HTTPS, SSH, or local path)</span>
+          <input type="text" name="url" placeholder="https://github.com/you/infra.git" required class="mono">
+        </label>
+        <div class="grid-2">
+          <label class="field">
+            <span>Authentication</span>
+            <select name="auth_type" onchange="toggleRepoAuth(this, 'dash-repo-auth-wrap')">
+              <option value="none">Public (none)</option>
+              <option value="token">HTTPS token / PAT</option>
+              <option value="ssh">SSH deploy key</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Poll interval (seconds, 0 = webhook only)</span>
+            <input type="number" name="poll_interval_sec" min="0" value="60">
+          </label>
+        </div>
+        <label class="field hidden" id="dash-repo-auth-wrap">
+          <span>Token or private SSH key (encrypted at rest)</span>
+          <textarea name="auth_secret" rows="3" class="mono" placeholder="ghp_... or -----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+        </label>
+        <label class="field">
+          <span>Webhook secret (optional — auto-generated if blank)</span>
+          <input type="text" name="webhook_secret" class="mono" placeholder="Leave blank to auto-generate">
+        </label>
+        <div class="modal-foot">
+          <button type="submit" class="btn btn-primary">Connect &amp; auto-discover apps</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="card flow-card stack">
+      <h2>How Stello deploys</h2>
+      <div class="flow-lane">
+        <div class="flow-node">
+          <span class="flow-tag">1. Git</span>
+          <strong>One infra repo</strong>
+          <p class="muted small">Standard <code>docker-compose.yml</code> files live under app directories like <code>apps/api/docker-compose.yml</code>.</p>
+        </div>
+        <div class="flow-node">
+          <span class="flow-tag">2. Hash</span>
+          <strong>Selective sync</strong>
+          <p class="muted small">Only apps whose directory files or secrets changed are marked OutOfSync and redeployed.</p>
+        </div>
+        <div class="flow-node">
+          <span class="flow-tag">3. Vault</span>
+          <strong>In-memory secrets</strong>
+          <p class="muted small">Secrets stay encrypted in SQLite and pass directly via <code>cmd.Env</code> without writing <code>.env</code> files.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+{{else}}
+  <div class="page-head">
+    <div>
+      <h1>Applications</h1>
+      <p class="muted">
+        Synced from <a href="/repo"><strong>{{.Repo.Name}}</strong></a> · branch <code>{{.Repo.Branch}}</code> · HEAD <code>{{shortSHA .Repo.LastCommitSHA}}</code>
+      </p>
+    </div>
+    <div class="actions">
+      <form method="post" action="/repo/sync" class="inline-form">
+        <input type="hidden" name="redirect" value="/">
+        <button type="submit" class="btn btn-primary">Sync repository</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="stats-row">
+    <div class="stat-tile">
+      <span class="stat-k">Applications</span>
+      <span class="stat-v">{{len .Projects}}</span>
+    </div>
+    <div class="stat-tile">
+      <span class="stat-k">Synced</span>
+      <span class="stat-v stat-ok">{{.SyncedCount}}</span>
+    </div>
+    <div class="stat-tile">
+      <span class="stat-k">Needs attention</span>
+      <span class="stat-v {{if or (gt .OutOfSyncCount 0) (gt .FailedCount 0)}}stat-warn{{end}}">{{.OutOfSyncCount}}{{if gt .FailedCount 0}} · {{.FailedCount}} failed{{end}}</span>
+    </div>
+    <div class="stat-tile">
+      <span class="stat-k">Secrets stored</span>
+      <span class="stat-v">{{.TotalSecrets}}</span>
+    </div>
+  </div>
+
+  {{if .ShowSecretsGuide}}
+  <div class="card guide-card" id="secrets-guide" data-explicit="{{if .OnboardExplicit}}1{{else}}0{{end}}">
+    <div class="guide-head">
+      <div class="guide-steps-inline">
+        <span class="pill pill-healthy">1. Repo connected</span>
+        <span class="pill pill-healthy">2. {{len .Projects}} app(s) created</span>
+        <span class="pill pill-syncing">3. Configure secrets</span>
+      </div>
+      {{if not .OnboardExplicit}}
+        <button type="button" class="btn btn-ghost btn-xs" onclick="dismissSecretsGuide()">Dismiss guide</button>
+      {{else}}
+        <button type="button" class="btn btn-ghost btn-xs" onclick="dismissSecretsGuide()">Skip for now</button>
+      {{end}}
+    </div>
+
+    {{if gt .TotalMissingVars 0}}
+      <p class="guide-title">Stello detected <strong>{{.TotalMissingVars}}</strong> environment variable(s) referenced in your Compose files that do not have secrets yet.</p>
+      <div class="guide-apps">
+        {{range .Projects}}
+          {{if .MissingVars}}
+          <div class="guide-app-row">
+            <div>
+              <strong>{{.Name}}</strong>
+              <span class="muted small mono">needs {{range $i, $v := .MissingVars}}{{if $i}}, {{end}}<code>{{$v}}</code>{{end}}</span>
+            </div>
+            <a href="/projects/{{.ID}}?tab=secrets" class="btn btn-sm btn-secondary">Add secrets →</a>
+          </div>
+          {{end}}
+        {{end}}
+      </div>
+    {{else}}
+      <p class="guide-title">Your applications are registered. Add per-project secrets if any service needs runtime environment variables, or jump straight into deployment logs.</p>
+      <div class="guide-quick-links">
+        {{range .Projects}}
+          <a href="/projects/{{.ID}}?tab=secrets" class="btn btn-sm btn-secondary">{{.Name}} secrets →</a>
+        {{end}}
+      </div>
+    {{end}}
+  </div>
+  {{end}}
+
+  {{if .Projects}}
+  <div class="app-grid" data-health-poll="true">
+    {{range .Projects}}
+    <div class="card app-card" data-project-id="{{.ID}}">
+      <div class="app-card-top">
+        <div>
+          <a href="/projects/{{.ID}}" class="app-title">{{.Name}}</a>
+          <div class="muted mono small">{{.Slug}}</div>
+        </div>
+        <div class="badges">
+          <span class="pill pill-{{.SyncStatus}}" data-role="sync-pill">{{statusLabel .SyncStatus}}</span>
+          <span class="pill pill-unknown" data-role="health-pill">Checking…</span>
+        </div>
+      </div>
+
+      <div class="app-meta">
+        <div class="meta-full"><span class="meta-k">Compose</span><span class="meta-v mono">{{.ComposePath}}</span></div>
+        <div class="meta-full"><span class="meta-k">Watch dir</span><span class="meta-v mono">{{if .WatchDir}}{{.WatchDir}}{{else}}.{{end}}</span></div>
+        <div><span class="meta-k">Commit</span><span class="meta-v mono">{{shortSHA .LastDeployedSHA}}</span></div>
+        <div>
+          <span class="meta-k">Secrets</span>
+          <span class="meta-v">
+            {{.SecretCount}} saved
+            {{if .MissingVars}}<span class="warn-text">· {{len .MissingVars}} missing</span>{{end}}
+          </span>
+        </div>
+      </div>
+
+      {{if .LastError}}
+        <div class="err-line" title="{{.LastError}}">{{.LastError}}</div>
+      {{end}}
+
+      <div class="app-card-foot">
+        <span class="muted small">Synced {{timeAgo .LastSyncedAt}}</span>
+        <div class="actions">
+          <a href="/projects/{{.ID}}?tab=secrets" class="btn btn-xs btn-ghost">Secrets</a>
+          <form method="post" action="/projects/{{.ID}}/sync" class="inline-form">
+            <button type="submit" class="btn btn-xs btn-secondary">Sync</button>
+          </form>
+          <a href="/projects/{{.ID}}" class="btn btn-xs btn-secondary">Open →</a>
+        </div>
+      </div>
+    </div>
+    {{end}}
+  </div>
+  {{else}}
+  <div class="card empty-state">
+    <h2>No applications found in {{.Repo.Name}}</h2>
+    <p class="muted">Push a <code>docker-compose.yml</code> file (for example <code>apps/api/docker-compose.yml</code>) and click <strong>Sync repository</strong>.</p>
+  </div>
+  {{end}}
+{{end}}
+{{end}}

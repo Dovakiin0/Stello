@@ -1,0 +1,235 @@
+package web
+
+import (
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"stello/internal/db"
+	"stello/internal/git"
+	"stello/internal/reconciler"
+)
+
+var secretKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r, "id")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	p, err := s.db.GetProject(id)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	name := strings.TrimSpace(r.FormValue("name"))
+	composePath := filepath.ToSlash(strings.TrimSpace(r.FormValue("compose_path")))
+	watchDir := filepath.ToSlash(strings.TrimSpace(r.FormValue("watch_dir")))
+	if name == "" || composePath == "" {
+		s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=settings", id), "err", "Name and Compose path are required.")
+		return
+	}
+
+	repoDir := s.reconciler.RepoDir(p.RepoID)
+	if _, err := git.SafePath(repoDir, composePath); err != nil {
+		s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=settings", id), "err", err.Error())
+		return
+	}
+	if watchDir != "" {
+		if _, err := git.SafePath(repoDir, watchDir); err != nil {
+			s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=settings", id), "err", err.Error())
+			return
+		}
+	}
+
+	p.Name = name
+	p.ComposePath = composePath
+	p.WatchDir = watchDir
+	p.AutoSync = r.FormValue("auto_sync") == "on"
+	p.PullImages = r.FormValue("pull_images") == "on"
+
+	if err := s.db.UpdateProject(p); err != nil {
+		s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=settings", id), "err", err.Error())
+		return
+	}
+	if h, err := s.reconciler.ComputeProjectHash(p); err == nil {
+		status := "synced"
+		if h != p.LastDeployedHash {
+			status = "out_of_sync"
+		}
+		_ = s.db.UpdateProjectDesiredAndStatus(p.ID, h, status)
+	}
+	s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=settings", id), "ok", "Project settings saved.")
+}
+
+func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r, "id")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if err := s.db.DeleteProject(id); err != nil {
+		s.redirectWithFlash(w, r, "/", "err", "Delete failed: "+err.Error())
+		return
+	}
+	s.redirectWithFlash(w, r, "/", "ok", "Project removed from Stello (running containers were left untouched).")
+}
+
+func (s *Server) handleSyncProject(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r, "id")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if _, err := s.db.GetProject(id); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	s.reconciler.EnqueueDeploy(id, reconciler.Trigger{Type: "manual", Detail: "dashboard sync"})
+	s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=deployments", id), "ok", "Deployment queued.")
+}
+
+func (s *Server) handleUpsertSecret(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r, "id")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	key := strings.TrimSpace(r.FormValue("key"))
+	val := r.FormValue("value")
+	if !secretKeyRe.MatchString(key) {
+		s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "err", "Secret key must match [A-Za-z_][A-Za-z0-9_]*.")
+		return
+	}
+
+	enc, err := s.vault.Encrypt(val)
+	if err != nil {
+		s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "err", "Encryption failed.")
+		return
+	}
+	if err := s.db.UpsertSecret(id, key, enc); err != nil {
+		s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "err", err.Error())
+		return
+	}
+
+	deployNow := r.FormValue("redeploy") == "on"
+	_ = s.reconciler.OnSecretsChanged(r.Context(), id, key+" updated", deployNow)
+	msg := fmt.Sprintf("Secret %s saved.", key)
+	if deployNow {
+		msg += " Redeploy queued."
+	}
+	s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "ok", msg)
+}
+
+func (s *Server) handleBulkSecrets(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r, "id")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	raw := r.FormValue("env_text")
+	pairs, err := parseEnvBlock(raw)
+	if err != nil {
+		s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "err", err.Error())
+		return
+	}
+	if len(pairs) == 0 {
+		s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "err", "No valid KEY=VALUE entries found.")
+		return
+	}
+
+	items := make([]db.Secret, 0, len(pairs))
+	for k, v := range pairs {
+		enc, err := s.vault.Encrypt(v)
+		if err != nil {
+			s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "err", "Encryption failed.")
+			return
+		}
+		items = append(items, db.Secret{Key: k, ValueEnc: enc})
+	}
+	if err := s.db.UpsertSecretsBulk(id, items); err != nil {
+		s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "err", err.Error())
+		return
+	}
+
+	deployNow := r.FormValue("redeploy") == "on"
+	_ = s.reconciler.OnSecretsChanged(r.Context(), id, fmt.Sprintf("%d secrets imported", len(items)), deployNow)
+	s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "ok", fmt.Sprintf("Imported %d secrets.", len(items)))
+}
+
+func (s *Server) handleDeleteSecret(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r, "id")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	secID, err := parseID(r, "secretId")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	sec, err := s.db.GetSecret(id, secID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if err := s.db.DeleteSecret(id, secID); err != nil {
+		s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "err", err.Error())
+		return
+	}
+	_ = s.reconciler.OnSecretsChanged(r.Context(), id, sec.Key+" deleted", false)
+	s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "ok", fmt.Sprintf("Secret %s deleted.", sec.Key))
+}
+
+func (s *Server) handleRevealSecret(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r, "id")
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid project id"})
+		return
+	}
+	secID, err := parseID(r, "secretId")
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid secret id"})
+		return
+	}
+	sec, err := s.db.GetSecret(id, secID)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "secret not found"})
+		return
+	}
+	val, err := s.vault.Decrypt(sec.ValueEnc)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "decrypt failed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"key": sec.Key, "value": val})
+}
+
+func parseEnvBlock(raw string) (map[string]string, error) {
+	out := make(map[string]string)
+	for i, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		idx := strings.IndexByte(line, '=')
+		if idx <= 0 {
+			return nil, fmt.Errorf("line %d is missing '='", i+1)
+		}
+		key := strings.TrimSpace(line[:idx])
+		if !secretKeyRe.MatchString(key) {
+			return nil, fmt.Errorf("line %d has invalid key %q", i+1, key)
+		}
+		val := strings.TrimSpace(line[idx+1:])
+		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+			val = val[1 : len(val)-1]
+		}
+		out[key] = val
+	}
+	return out, nil
+}

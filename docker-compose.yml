@@ -1,0 +1,17 @@
+services:
+  stello:
+    build: .
+    container_name: stello
+    restart: unless-stopped
+    ports:
+      - "${STELLO_PORT:-8080}:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Keep host and container paths identical so relative bind mounts inside
+      # cloned docker-compose.yml files resolve cleanly on the host Docker daemon.
+      - /var/lib/stello:/var/lib/stello
+    environment:
+      - STELLO_ADDR=0.0.0.0:8080
+      - STELLO_DATA_DIR=/var/lib/stello
+      # - STELLO_BASE_URL=https://deploy.example.com
+      # - STELLO_MASTER_KEY=<64-hex-chars>

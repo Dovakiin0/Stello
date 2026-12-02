@@ -1,0 +1,85 @@
+package db
+
+import "time"
+
+type User struct {
+	ID           int64
+	Username     string
+	PasswordHash string
+	CreatedAt    time.Time
+}
+
+type Session struct {
+	TokenHash string
+	UserID    int64
+	ExpiresAt time.Time
+}
+
+type Repository struct {
+	ID               int64
+	Name             string
+	URL              string
+	Branch           string
+	AuthType         string // none | token | ssh
+	AuthSecretEnc    string
+	WebhookSecretEnc string
+	PollIntervalSec  int
+	LastCommitSHA    string
+	LastCommitMsg    string
+	LastPolledAt     *time.Time
+	LastError        string
+	CreatedAt        time.Time
+}
+
+type Project struct {
+	ID               int64
+	RepoID           int64
+	Name             string
+	Slug             string
+	ComposePath      string
+	WatchDir         string
+	AutoSync         bool
+	PullImages       bool
+	DesiredHash      string
+	LastDeployedHash string
+	LastDeployedSHA  string
+	SyncStatus       string // synced | out_of_sync | syncing | failed
+	LastSyncedAt     *time.Time
+	LastError        string
+	CreatedAt        time.Time
+
+	// Joined/computed fields for display
+	RepoName    string
+	RepoBranch  string
+	SecretCount int
+}
+
+type Secret struct {
+	ID        int64
+	ProjectID int64
+	Key       string
+	ValueEnc  string
+	UpdatedAt time.Time
+}
+
+type Deployment struct {
+	ID            int64
+	ProjectID     int64
+	TriggerType   string // git_webhook | git_poll | secret_changed | manual
+	TriggerDetail string
+	CommitSHA     string
+	Status        string // running | succeeded | failed
+	LogOutput     string
+	StartedAt     time.Time
+	FinishedAt    *time.Time
+}
+
+type NotificationChannel struct {
+	ID        int64
+	Name      string
+	Type      string // discord | telegram | email
+	ConfigEnc string
+	Events    string // comma-separated: deploy_succeeded,deploy_failed,drift_detected
+	Enabled   bool
+	CreatedAt time.Time
+}

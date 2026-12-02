@@ -1,0 +1,388 @@
+package compose
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+
+	"gopkg.in/yaml.v3"
+)
+
+type DeployOptions struct {
+	Slug           string
+	CommitSHA      string
+	ComposeAbsPath string
+	PullImages     bool
+	Secrets        map[string]string // decrypted KEY=VALUE pairs
+}
+
+type ContainerStatus struct {
+	Service string `json:"Service"`
+	Name    string `json:"Name"`
+	Image   string `json:"Image"`
+	State   string `json:"State"`
+	Health  string `json:"Health"`
+	Status  string `json:"Status"`
+	Ports   string `json:"Ports"`
+}
+
+type HealthResult struct {
+	Overall    string            `json:"overall"` // healthy | degraded | stopped | unknown
+	Containers []ContainerStatus `json:"containers"`
+	Error      string            `json:"error,omitempty"`
+}
+
+// ParseServices extracts sorted top-level service names from a compose YAML.
+func ParseServices(composeYAML []byte) ([]string, error) {
+	var doc struct {
+		Services map[string]any `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(composeYAML, &doc); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(doc.Services))
+	for k := range doc.Services {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+// ExtractEnvRefs scans composeYAML for ${VAR} / ${VAR:-default} references (ignoring $$ escapes)
+// and returns sorted unique environment variable names.
+func ExtractEnvRefs(composeYAML []byte) []string {
+	seen := make(map[string]bool)
+	s := string(composeYAML)
+	for i := 0; i < len(s); i++ {
+		if s[i] != '$' {
+			continue
+		}
+		if i+1 < len(s) && s[i+1] == '$' {
+			i++
+			continue
+		}
+		if i+1 < len(s) && s[i+1] == '{' {
+			end := strings.IndexByte(s[i+2:], '}')
+			if end < 0 {
+				continue
+			}
+			inner := s[i+2 : i+2+end]
+			nameEnd := 0
+			for nameEnd < len(inner) {
+				c := inner[nameEnd]
+				if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c == '_') || (nameEnd > 0 && c >= '0' && c <= '9') {
+					nameEnd++
+					continue
+				}
+				break
+			}
+			if nameEnd > 0 {
+				rest := inner[nameEnd:]
+				if rest == "" || strings.HasPrefix(rest, ":-") || strings.HasPrefix(rest, "-") ||
+					strings.HasPrefix(rest, ":?") || strings.HasPrefix(rest, "?") ||
+					strings.HasPrefix(rest, ":+") || strings.HasPrefix(rest, "+") {
+					seen[inner[:nameEnd]] = true
+				}
+			}
+			i += 2 + end
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for k := range seen {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// BuildOverrideYAML creates an in-memory Compose override YAML containing Stello tracking labels
+// and secret KEY NAMES ONLY (never secret values) so Docker Compose pulls them from cmd.Env.
+func BuildOverrideYAML(slug, commitSHA string, targetServices, secretKeys []string) ([]byte, error) {
+	sortedKeys := append([]string(nil), secretKeys...)
+	sort.Strings(sortedKeys)
+
+	servicesMap := make(map[string]map[string]any, len(targetServices))
+	for _, svc := range targetServices {
+		svc = strings.TrimSpace(svc)
+		if svc == "" {
+			continue
+		}
+		entry := map[string]any{
+			"labels": map[string]string{
+				"stello.managed": "true",
+				"stello.project": slug,
+				"stello.commit":  commitSHA,
+			},
+		}
+		if len(sortedKeys) > 0 {
+			entry["environment"] = sortedKeys
+		}
+		servicesMap[svc] = entry
+	}
+
+	doc := map[string]any{
+		"services": servicesMap,
+	}
+	return yaml.Marshal(doc)
+}
+
+// SecretScrubber wraps an io.Writer and replaces secret values (len >= 4) with [REDACTED],
+// buffering a short tail so secrets split across Write calls are still caught.
+type SecretScrubber struct {
+	mu     sync.Mutex
+	dst    io.Writer
+	values []string
+	maxLen int
+	tail   []byte
+}
+
+func NewSecretScrubber(dst io.Writer, secrets map[string]string) *SecretScrubber {
+	seen := make(map[string]struct{})
+	var vals []string
+	maxLen := 0
+	for _, v := range secrets {
+		if len(v) < 4 {
+			continue
+		}
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		vals = append(vals, v)
+		if len(v) > maxLen {
+			maxLen = len(v)
+		}
+	}
+	// Replace longest values first so substrings don't leave partial fragments.
+	sort.Slice(vals, func(i, j int) bool {
+		if len(vals[i]) != len(vals[j]) {
+			return len(vals[i]) > len(vals[j])
+		}
+		return vals[i] < vals[j]
+	})
+	return &SecretScrubber{dst: dst, values: vals, maxLen: maxLen}
+}
+
+func (s *SecretScrubber) scrub(text string) string {
+	for _, v := range s.values {
+		text = strings.ReplaceAll(text, v, "[REDACTED]")
+	}
+	return text
+}
+
+func (s *SecretScrubber) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if len(s.values) == 0 {
+		return s.dst.Write(p)
+	}
+	combined := append(s.tail, p...)
+	scrubbed := s.scrub(string(combined))
+	keep := s.maxLen - 1
+	if keep <= 0 || len(scrubbed) <= keep {
+		s.tail = []byte(scrubbed)
+		return len(p), nil
+	}
+	emit := scrubbed[:len(scrubbed)-keep]
+	s.tail = []byte(scrubbed[len(scrubbed)-keep:])
+	if _, err := io.WriteString(s.dst, emit); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (s *SecretScrubber) Flush() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.tail) == 0 {
+		return nil
+	}
+	scrubbed := s.scrub(string(s.tail))
+	s.tail = nil
+	_, err := io.WriteString(s.dst, scrubbed)
+	return err
+}
+
+func sanitizedBaseEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "STELLO_") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return env
+}
+
+// Deploy runs `docker compose up -d` with secrets injected strictly via cmd.Env
+// and key-name-only override YAML passed on stdin.
+func Deploy(ctx context.Context, opts DeployOptions, logOut io.Writer) error {
+	rawYAML, err := os.ReadFile(opts.ComposeAbsPath)
+	if err != nil {
+		return fmt.Errorf("read compose file: %w", err)
+	}
+	allServices, err := ParseServices(rawYAML)
+	if err != nil {
+		return fmt.Errorf("parse compose services: %w", err)
+	}
+	if len(allServices) == 0 {
+		return fmt.Errorf("compose file %s defines no services", opts.ComposeAbsPath)
+	}
+
+	envKeys := make([]string, 0, len(opts.Secrets))
+	for k := range opts.Secrets {
+		envKeys = append(envKeys, k)
+	}
+
+	overrideBytes, err := BuildOverrideYAML(opts.Slug, opts.CommitSHA, allServices, envKeys)
+	if err != nil {
+		return fmt.Errorf("build override yaml: %w", err)
+	}
+
+	pullPolicy := "missing"
+	if opts.PullImages {
+		pullPolicy = "always"
+	}
+
+	composeDir := filepath.Dir(opts.ComposeAbsPath)
+	args := []string{
+		"compose",
+		"-p", opts.Slug,
+		"--project-directory", composeDir,
+		"-f", opts.ComposeAbsPath,
+		"-f", "-",
+		"up", "-d", "--remove-orphans", "--pull", pullPolicy,
+	}
+
+	scrubber := NewSecretScrubber(logOut, opts.Secrets)
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Dir = composeDir
+	cmd.Stdin = bytes.NewReader(overrideBytes)
+	cmd.Stdout = scrubber
+	cmd.Stderr = scrubber
+
+	env := sanitizedBaseEnv()
+	for k, v := range opts.Secrets {
+		env = append(env, k+"="+v)
+	}
+	cmd.Env = env
+
+	_, _ = fmt.Fprintf(scrubber, "$ docker compose -p %s -f %s -f - up -d --remove-orphans --pull %s\n",
+		opts.Slug, filepath.Base(opts.ComposeAbsPath), pullPolicy)
+
+	runErr := cmd.Run()
+	_ = scrubber.Flush()
+	return runErr
+}
+
+func InspectProject(ctx context.Context, slug string) HealthResult {
+	cmd := exec.CommandContext(ctx, "docker", "compose", "-p", slug, "ps", "--all", "--format", "json")
+	var out, errBuf bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(errBuf.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return HealthResult{Overall: "unknown", Error: msg}
+	}
+
+	containers, err := parseComposePSJSON(out.Bytes())
+	if err != nil {
+		return HealthResult{Overall: "unknown", Error: err.Error()}
+	}
+	if len(containers) == 0 {
+		return HealthResult{Overall: "stopped", Containers: containers}
+	}
+
+	running := 0
+	unhealthy := false
+	for _, c := range containers {
+		st := strings.ToLower(c.State)
+		hl := strings.ToLower(c.Health)
+		if st == "running" {
+			running++
+		}
+		if hl == "unhealthy" || st == "restarting" || st == "dead" {
+			unhealthy = true
+		}
+	}
+
+	overall := "degraded"
+	switch {
+	case running == 0:
+		overall = "stopped"
+	case running == len(containers) && !unhealthy:
+		overall = "healthy"
+	}
+	return HealthResult{Overall: overall, Containers: containers}
+}
+
+func parseComposePSJSON(raw []byte) ([]ContainerStatus, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, nil
+	}
+	if trimmed[0] == '[' {
+		var list []ContainerStatus
+		if err := json.Unmarshal(trimmed, &list); err != nil {
+			return nil, err
+		}
+		return list, nil
+	}
+
+	var list []ContainerStatus
+	for _, line := range bytes.Split(trimmed, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
+		var item ContainerStatus
+		if err := json.Unmarshal(line, &item); err != nil {
+			return nil, err
+		}
+		list = append(list, item)
+	}
+	return list, nil
+}
+
+func ServiceLogs(ctx context.Context, slug, service string, tail int) (string, error) {
+	if tail <= 0 || tail > 1000 {
+		tail = 150
+	}
+	args := []string{"compose", "-p", slug, "logs", "--tail", strconv.Itoa(tail), "--no-color"}
+	if service != "" {
+		args = append(args, service)
+	}
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil && len(out) == 0 {
+		return "", err
+	}
+	return string(out), nil
+}
+
+func Down(ctx context.Context, slug, composeAbsPath string) error {
+	args := []string{"compose", "-p", slug}
+	if composeAbsPath != "" {
+		args = append(args, "--project-directory", filepath.Dir(composeAbsPath), "-f", composeAbsPath)
+	}
+	args = append(args, "down")
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("docker compose down: %s", strings.TrimSpace(string(out)))
+	}
+	return nil
+}

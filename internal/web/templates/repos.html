@@ -1,0 +1,129 @@
+{{define "content"}}
+<div class="page-head">
+  <div>
+    <h1>Infra repository</h1>
+    <p class="muted">Single Git source of truth containing your <code>docker-compose.yml</code> applications.</p>
+  </div>
+  {{if .Repo}}
+  <div class="actions">
+    <form method="post" action="/repo/sync" class="inline-form">
+      <button type="submit" class="btn btn-primary">Sync &amp; scan apps</button>
+    </form>
+    <button type="button" class="btn btn-secondary" onclick="openModal('edit-repo-modal')">Edit</button>
+  </div>
+  {{end}}
+</div>
+
+{{if .Repo}}
+  <div class="card">
+    <div class="app-card-top">
+      <div>
+        <h2>{{.Repo.Name}}</h2>
+        <div class="muted mono small">{{.Repo.URL}} · branch <code>{{.Repo.Branch}}</code> · auth {{.Repo.AuthType}}</div>
+      </div>
+      <span class="pill {{if .Repo.LastError}}pill-failed{{else}}pill-healthy{{end}}">
+        {{if .Repo.LastError}}Error{{else}}Connected{{end}}
+      </span>
+    </div>
+
+    <div class="repo-details">
+      <div><span class="meta-k">HEAD</span> <span class="mono">{{shortSHA .Repo.LastCommitSHA}}</span> {{if .Repo.LastCommitMsg}}<span class="muted small">— {{.Repo.LastCommitMsg}}</span>{{end}}</div>
+      <div><span class="meta-k">Polling</span> <span>{{if gt .Repo.PollIntervalSec 0}}every {{.Repo.PollIntervalSec}}s{{else}}disabled (webhook only){{end}}</span> · <span class="muted small">last checked {{timeAgo .Repo.LastPolledAt}}</span></div>
+      <div class="webhook-row">
+        <span class="meta-k">Webhook URL</span>
+        <code class="copy-code">{{.Repo.WebhookURL}}</code>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="copyText('{{.Repo.WebhookURL}}', this)">Copy</button>
+        <span class="meta-k" style="margin-left:8px;">Secret</span>
+        <code class="copy-code" id="wh-secret-val" data-secret="{{.Repo.WebhookSecret}}">••••••••••••</code>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="toggleWebhookSecret(this)">Reveal</button>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="copyText('{{.Repo.WebhookSecret}}', this)">Copy</button>
+      </div>
+    </div>
+
+    {{if .Repo.LastError}}
+      <div class="err-line" style="margin-top:12px;">{{.Repo.LastError}}</div>
+    {{end}}
+  </div>
+
+  <div class="card danger-zone" style="margin-top:16px;">
+    <div class="modal-head">
+      <div>
+        <h3>Disconnect infra repository</h3>
+        <p class="muted small">Removes the repository and all auto-discovered projects and secrets from Stello. Running containers are untouched.</p>
+      </div>
+      <form method="post" action="/repo/delete" onsubmit="return confirm('Disconnect {{.Repo.Name}} and remove all its projects from Stello?')">
+        <button type="submit" class="btn btn-danger">Disconnect</button>
+      </form>
+    </div>
+  </div>
+
+  <dialog id="edit-repo-modal" class="modal">
+    <form method="post" action="/repo" class="stack">
+      <div class="modal-head">
+        <h2>Edit infra repository</h2>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('edit-repo-modal')">✕</button>
+      </div>
+      <div class="grid-2">
+        <label class="field"><span>Name</span><input type="text" name="name" value="{{.Repo.Name}}" required></label>
+        <label class="field"><span>Branch</span><input type="text" name="branch" value="{{.Repo.Branch}}" required></label>
+      </div>
+      <label class="field"><span>Git URL</span><input type="text" name="url" value="{{.Repo.URL}}" required class="mono"></label>
+      <div class="grid-2">
+        <label class="field">
+          <span>Authentication</span>
+          <select name="auth_type" onchange="toggleRepoAuth(this, 'edit-repo-auth-wrap')">
+            <option value="none" {{if eq .Repo.AuthType "none"}}selected{{end}}>Public (none)</option>
+            <option value="token" {{if eq .Repo.AuthType "token"}}selected{{end}}>HTTPS token / PAT</option>
+            <option value="ssh" {{if eq .Repo.AuthType "ssh"}}selected{{end}}>SSH deploy key</option>
+          </select>
+        </label>
+        <label class="field"><span>Poll interval (seconds, 0 = off)</span><input type="number" name="poll_interval_sec" min="0" value="{{.Repo.PollIntervalSec}}"></label>
+      </div>
+      <label class="field {{if eq .Repo.AuthType "none"}}hidden{{end}}" id="edit-repo-auth-wrap">
+        <span>Replace auth secret (leave blank to keep current)</span>
+        <textarea name="auth_secret" rows="3" class="mono" placeholder="PAT or SSH private key"></textarea>
+      </label>
+      <label class="field"><span>Replace webhook secret (leave blank to keep current)</span><input type="text" name="webhook_secret" class="mono"></label>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" onclick="closeModal('edit-repo-modal')">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save changes</button>
+      </div>
+    </form>
+  </dialog>
+{{else}}
+  <div class="card">
+    <div class="notice">
+      Connect your single infrastructure Git repository below. Stello scans for every <code>*compose*.yml</code> file and creates its application automatically.
+    </div>
+    <form method="post" action="/repo" class="stack">
+      <div class="grid-2">
+        <label class="field"><span>Name</span><input type="text" name="name" value="infra" required></label>
+        <label class="field"><span>Branch</span><input type="text" name="branch" value="main" required></label>
+      </div>
+      <label class="field"><span>Git URL (HTTPS, SSH, or local path)</span><input type="text" name="url" placeholder="https://github.com/you/infra.git" required class="mono"></label>
+      <div class="grid-2">
+        <label class="field">
+          <span>Authentication</span>
+          <select name="auth_type" onchange="toggleRepoAuth(this, 'new-repo-auth-wrap')">
+            <option value="none">Public (none)</option>
+            <option value="token">HTTPS token / PAT</option>
+            <option value="ssh">SSH deploy key</option>
+          </select>
+        </label>
+        <label class="field"><span>Poll interval (seconds, 0 = webhook only)</span><input type="number" name="poll_interval_sec" min="0" value="60"></label>
+      </div>
+      <label class="field hidden" id="new-repo-auth-wrap">
+        <span>Token or private SSH key (encrypted at rest)</span>
+        <textarea name="auth_secret" rows="4" class="mono" placeholder="ghp_... or -----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+      </label>
+      <label class="field">
+        <span>Webhook secret (optional — auto-generated if blank)</span>
+        <input type="text" name="webhook_secret" class="mono" placeholder="Leave blank to auto-generate">
+      </label>
+      <div class="modal-foot">
+        <button type="submit" class="btn btn-primary">Connect &amp; auto-discover apps</button>
+      </div>
+    </form>
+  </div>
+{{end}}
+{{end}}

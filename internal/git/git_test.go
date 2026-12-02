@@ -1,0 +1,136 @@
+package git
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func runLocalGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_AUTHOR_NAME=test", "GIT_AUTHOR_EMAIL=test@example.com",
+		"GIT_COMMITTER_NAME=test", "GIT_COMMITTER_EMAIL=test@example.com",
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+	}
+}
+
+func TestSyncListAndSelectiveHash(t *testing.T) {
+	tmp := t.TempDir()
+	origin := filepath.Join(tmp, "origin")
+	work := filepath.Join(tmp, "work")
+	dest := filepath.Join(tmp, "cloned")
+
+	runLocalGit(t, tmp, "init", "--bare", origin)
+	runLocalGit(t, tmp, "clone", origin, work)
+	runLocalGit(t, work, "checkout", "-b", "main")
+
+	if err := os.MkdirAll(filepath.Join(work, "apps/api"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(work, "apps/web"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "apps/api/docker-compose.yml"), []byte("services:\n  api:\n    image: alpine:1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "apps/web/docker-compose.yml"), []byte("services:\n  web:\n    image: nginx:1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runLocalGit(t, work, "add", ".")
+	runLocalGit(t, work, "commit", "-m", "initial commit")
+	runLocalGit(t, work, "push", "-u", "origin", "main")
+
+	ctx := context.Background()
+	sha1, msg1, err := SyncRepo(ctx, dest, origin, "main", Auth{Type: "none"})
+	if err != nil {
+		t.Fatalf("SyncRepo 1: %v", err)
+	}
+	if sha1 == "" || msg1 != "initial commit" {
+		t.Fatalf("unexpected sha=%q msg=%q", sha1, msg1)
+	}
+
+	remoteSHA, err := LSRemote(ctx, origin, "main", Auth{Type: "none"})
+	if err != nil || remoteSHA != sha1 {
+		t.Fatalf("LSRemote got %q want %q err=%v", remoteSHA, sha1, err)
+	}
+
+	files, err := ListComposeFiles(dest)
+	if err != nil || len(files) != 2 {
+		t.Fatalf("ListComposeFiles got %v err=%v", files, err)
+	}
+
+	apiHash1, err := HashProjectFiles(dest, "apps/api/docker-compose.yml", "apps/api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	webHash1, err := HashProjectFiles(dest, "apps/web/docker-compose.yml", "apps/web")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Modify only apps/api
+	if err := os.WriteFile(filepath.Join(work, "apps/api/docker-compose.yml"), []byte("services:\n  api:\n    image: alpine:2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runLocalGit(t, work, "add", ".")
+	runLocalGit(t, work, "commit", "-m", "bump api")
+	runLocalGit(t, work, "push", "origin", "main")
+
+	sha2, msg2, err := SyncRepo(ctx, dest, origin, "main", Auth{Type: "none"})
+	if err != nil {
+		t.Fatalf("SyncRepo 2: %v", err)
+	}
+	if sha2 == sha1 || msg2 != "bump api" {
+		t.Fatalf("unexpected sha2=%q msg2=%q", sha2, msg2)
+	}
+
+	apiHash2, err := HashProjectFiles(dest, "apps/api/docker-compose.yml", "apps/api")
+	if err != nil {
+		t.Fatal(err)
+	}
+	webHash2, err := HashProjectFiles(dest, "apps/web/docker-compose.yml", "apps/web")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if apiHash1 == apiHash2 {
+		t.Fatalf("expected api hash to change after edit")
+	}
+	if webHash1 != webHash2 {
+		t.Fatalf("expected web hash to stay unchanged")
+	}
+
+	if _, err := SafePath(dest, "../../etc/passwd"); err == nil {
+		t.Fatalf("expected path traversal error")
+	}
+}
+
+func TestRelativeRepoDirListAndHash(t *testing.T) {
+	tmp := t.TempDir()
+	relRepo := filepath.Join("data", "repos", "1")
+	fullApp := filepath.Join(tmp, relRepo, "apps", "reqva-be")
+	if err := os.MkdirAll(fullApp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fullApp, "docker-compose.yml"), []byte("services:\n  api:\n    image: alpine:latest\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Chdir(tmp)
+
+	files, err := ListComposeFiles(relRepo)
+	if err != nil || len(files) != 1 || files[0] != "apps/reqva-be/docker-compose.yml" {
+		t.Fatalf("ListComposeFiles relative got %v err=%v", files, err)
+	}
+	h, err := HashProjectFiles(relRepo, "apps/reqva-be/docker-compose.yml", "apps/reqva-be")
+	if err != nil || h == "" {
+		t.Fatalf("HashProjectFiles relative got %q err=%v", h, err)
+	}
+}
