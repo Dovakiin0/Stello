@@ -26,6 +26,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
+	cfg.Version = version
 	if cfg.ShowVersion {
 		fmt.Printf("stello %s\n", version)
 		return

@@ -14,6 +14,7 @@ type Config struct {
 	MasterKey   string
 	TrustProxy  bool
 	ShowVersion bool
+	Version     string
 }
 
 func Load(args []string) (Config, error) {

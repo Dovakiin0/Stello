@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"stello/internal/config"
@@ -41,6 +42,10 @@ type Server struct {
 	webhookLimiter *rateLimiter
 	webhookReplays *replayCache
 	authSem        chan struct{}
+	relMu          sync.Mutex
+	relCache       releaseCheck
+	relFetching    bool
+	releaseAPIURL  string
 }
 
 type Flash struct {
@@ -140,6 +145,7 @@ func NewServer(cfg config.Config, d *db.DB, v *crypto.Vault, rec *reconciler.Rec
 		webhookLimiter: newRateLimiter(60, time.Minute),
 		webhookReplays: newReplayCache(10*time.Minute, 4096),
 		authSem:        make(chan struct{}, 4),
+		releaseAPIURL:  githubReleaseAPI,
 	}
 	s.routes()
 	return s, nil
@@ -237,9 +243,10 @@ func (s *Server) routes() {
 
 func (s *Server) withShellData(r *http.Request, nav, title string, extra map[string]any) map[string]any {
 	data := map[string]any{
-		"Title": title,
-		"Nav":   nav,
-		"User":  s.currentUser(r),
+		"Title":           title,
+		"Nav":             nav,
+		"User":            s.currentUser(r),
+		"UpdateAvailable": s.cachedUpdateAvailable(),
 	}
 	if projs, err := s.db.ListProjects(); err == nil {
 		data["AppCount"] = len(projs)

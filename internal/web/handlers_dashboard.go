@@ -159,7 +159,7 @@ func (s *Server) handleProjectDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	secrets, _ := s.db.ListSecrets(p.ID)
-	deployments, _ := s.db.ListDeployments(p.ID, 25)
+	deployments, _ := s.db.ListDeployments(p.ID, db.MaxDeploymentsPerProject)
 
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()

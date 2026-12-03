@@ -10,6 +10,22 @@
   <div class="card stack">
     <h2>Instance &amp; vault</h2>
     <div class="kv">
+      <div>
+        <span class="meta-k">Version</span>
+        <div class="actions" style="margin-top:2px;">
+          <code class="mono">{{.Version}}</code>
+          {{if .UpdateAvailable}}
+            <span class="pill pill-out_of_sync">Update available: {{.LatestVersion}}</span>
+          {{else if and .LatestVersion (ne .Version "dev")}}
+            <span class="pill pill-healthy">Up to date</span>
+          {{else if .LatestVersion}}
+            <span class="pill pill-neutral">Latest: {{.LatestVersion}}</span>
+          {{else if .UpdateCheckErr}}
+            <span class="muted small">Update check unavailable</span>
+          {{end}}
+          <a href="/settings?check=1" class="btn btn-xs btn-ghost">Check now</a>
+        </div>
+      </div>
       <div><span class="meta-k">Listen address</span><code class="mono">{{.Addr}}</code></div>
       <div><span class="meta-k">Data directory</span><code class="mono">{{.DataDir}}</code></div>
       <div><span class="meta-k">SQLite database</span><code class="mono">{{.DataDir}}/stello.db</code></div>
@@ -22,6 +38,15 @@
         {{end}}
       </div>
     </div>
+    {{if .UpdateAvailable}}
+    <div class="notice notice-warn">
+      <div><strong>Stello {{.LatestVersion}}</strong> is available on GitHub (<a href="{{.LatestURL}}" target="_blank" rel="noopener">release notes</a>). Run manually on your server to update:</div>
+      <div class="actions" style="margin-top:8px;">
+        <code class="copy-code mono" style="overflow-wrap:anywhere;">{{.UpdateCmd}}</code>
+        <button type="button" class="btn btn-xs btn-secondary" onclick="copyText('{{.UpdateCmd}}', this)">Copy</button>
+      </div>
+    </div>
+    {{end}}
     <div class="notice">
       All per-project secrets, Git credentials, and notification configs are encrypted with AES-256-GCM before storage in SQLite. Back up your master key alongside <code>stello.db</code>.
     </div>

@@ -41,6 +41,7 @@ func Open(dataDir string) (*DB, error) {
 		_ = conn.Close()
 		return nil, err
 	}
+	_ = d.PruneOldDeployments(MaxDeploymentsPerProject)
 	return d, nil
 }
 

@@ -457,6 +457,8 @@ func (d *DB) ReplaceSecrets(projectID int64, items []Secret) error {
 
 // --- Deployments ---
 
+const MaxDeploymentsPerProject = 10
+
 func (d *DB) CreateDeployment(dep *Deployment) (int64, error) {
 	res, err := d.conn.Exec(`
 		INSERT INTO deployments (project_id, trigger_type, trigger_detail, commit_sha, status, log_output, started_at)
@@ -478,12 +480,27 @@ func (d *DB) FinishDeployment(id, projectID int64, status, logOutput string, fin
 	); err != nil {
 		return err
 	}
-	// Keep the most recent 50 deployments per project to stay tiny on low-resource servers.
+	// Keep only the most recent deployments per project to keep SQLite small.
 	_, err := d.conn.Exec(`
 		DELETE FROM deployments
 		WHERE project_id = ? AND id NOT IN (
-			SELECT id FROM deployments WHERE project_id = ? ORDER BY id DESC LIMIT 50
-		)`, projectID, projectID)
+			SELECT id FROM deployments WHERE project_id = ? ORDER BY id DESC LIMIT ?
+		)`, projectID, projectID, MaxDeploymentsPerProject)
+	return err
+}
+
+func (d *DB) PruneOldDeployments(keep int) error {
+	if keep <= 0 {
+		keep = MaxDeploymentsPerProject
+	}
+	_, err := d.conn.Exec(`
+		DELETE FROM deployments
+		WHERE id NOT IN (
+			SELECT id FROM (
+				SELECT id, ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY id DESC) AS rn
+				FROM deployments
+			) WHERE rn <= ?
+		)`, keep)
 	return err
 }
 
@@ -507,7 +524,7 @@ func (d *DB) GetDeployment(id int64) (*Deployment, error) {
 
 func (d *DB) ListDeployments(projectID int64, limit int) ([]Deployment, error) {
 	if limit <= 0 {
-		limit = 20
+		limit = MaxDeploymentsPerProject
 	}
 	rows, err := d.conn.Query(`
 		SELECT id, project_id, trigger_type, trigger_detail, commit_sha, status, log_output, started_at, finished_at
