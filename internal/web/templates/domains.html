@@ -1,0 +1,146 @@
+{{define "content"}}
+<div class="page-head">
+  <div>
+    <div class="title-row">
+      <h1>Domains &amp; DNS</h1>
+      {{if .Ingress.Enabled}}
+        <span class="pill pill-{{if eq .IngressStatus.State "running"}}healthy{{else}}failed{{end}}">Caddy: {{.IngressStatus.State}}</span>
+      {{else}}
+        <span class="pill pill-neutral">Caddy: disabled</span>
+      {{end}}
+    </div>
+    <p class="muted">Manage your base domains (TLDs), connect Cloudflare API tokens for automatic subdomain DNS records, and inspect active routes.</p>
+  </div>
+  <div class="actions">
+    <a href="/settings#ingress" class="btn btn-secondary btn-sm">Ingress settings →</a>
+  </div>
+</div>
+
+<div class="card stack" style="margin-bottom:20px;">
+  <div>
+    <h2>Base domains (TLD zones)</h2>
+    <p class="muted small">Register your root domains (e.g. <code>example.com</code>, <code>example.org</code>). When configured with a Cloudflare API token (<code>Zone:Read</code> + <code>Zone:DNS:Edit</code>), attaching a subdomain to any app automatically creates its DNS <code>A</code> record.</p>
+  </div>
+
+  <form method="post" action="/domains/zones" class="stack">
+    <div class="zone-add-form">
+      <input type="text" name="domain" placeholder="example.com" required class="mono">
+      <select name="provider" id="zone-provider-sel" onchange="toggleBaseDomainProvider(this)">
+        <option value="manual">Manual DNS</option>
+        <option value="cloudflare">Cloudflare API (auto DNS)</option>
+      </select>
+      <button type="submit" class="btn btn-primary btn-sm">Add base domain</button>
+    </div>
+
+    <div id="cf-zone-fields" class="stack hidden">
+      <div class="grid-2">
+        <label class="field">
+          <span>Cloudflare API token (encrypted at rest)</span>
+          <input type="password" name="cf_api_token" placeholder="Token with Zone:Read &amp; Zone:DNS:Edit" autocomplete="new-password" class="mono">
+        </label>
+        <label class="field">
+          <span>Target IPv4 address (leave blank to auto-detect VPS IP)</span>
+          <input type="text" name="target_ip" placeholder="Auto-detect public IPv4" class="mono">
+        </label>
+      </div>
+      <label class="check">
+        <input type="checkbox" name="proxied"> Default to Cloudflare proxy (can be overridden per subdomain, e.g. DNS-only for mail)
+      </label>
+    </div>
+  </form>
+
+  {{if .BaseDomains}}
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Domain</th>
+          <th>DNS provider</th>
+          <th>Target IP</th>
+          <th>Proxy</th>
+          <th>Zone ID</th>
+          <th class="right">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .BaseDomains}}
+        <tr>
+          <td class="mono"><strong>{{.Domain}}</strong></td>
+          <td>
+            {{if eq .Provider "cloudflare"}}
+              <span class="pill pill-healthy">Cloudflare</span>
+            {{else}}
+              <span class="pill pill-neutral">Manual</span>
+            {{end}}
+          </td>
+          <td class="mono small">{{if .TargetIP}}{{.TargetIP}}{{else}}<span class="muted">Auto</span>{{end}}</td>
+          <td class="small">{{if eq .Provider "cloudflare"}}{{if .Proxied}}Proxied{{else}}DNS only{{end}}{{else}}<span class="muted">—</span>{{end}}</td>
+          <td class="mono small muted">{{if .CFZoneID}}{{.CFZoneID}}{{else}}—{{end}}</td>
+          <td class="right">
+            <form method="post" action="/domains/zones/{{.ID}}/delete" class="inline-form" onsubmit="return confirm('Remove base domain {{.Domain}}? Existing routes stay intact.')">
+              <button type="submit" class="btn btn-xs btn-danger">Delete</button>
+            </form>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+    <p class="muted small" style="margin:0;">No base domains added yet. Add your TLD domains above to create subdomains dynamically inside each application.</p>
+  {{end}}
+</div>
+
+<div class="card stack">
+  <div class="modal-head">
+    <div>
+      <h2>Active routes</h2>
+      <p class="muted small">All domains managed by Stello across your dashboard and applications.</p>
+    </div>
+  </div>
+
+  {{if or .Ingress.DashboardDomain .Routes}}
+  <div class="table-wrap">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Domain</th>
+          <th>Target</th>
+          <th>Upstream</th>
+          <th>DNS</th>
+          <th class="right">Manage</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{if .Ingress.DashboardDomain}}
+        <tr>
+          <td class="mono"><a href="https://{{.Ingress.DashboardDomain}}" target="_blank" rel="noopener">{{.Ingress.DashboardDomain}}</a></td>
+          <td><strong>Stello dashboard</strong></td>
+          <td class="mono small muted">unix/stello.sock</td>
+          <td><span class="pill pill-neutral">Dashboard</span></td>
+          <td class="right"><a href="/settings#ingress" class="btn btn-xs btn-secondary">Settings →</a></td>
+        </tr>
+        {{end}}
+        {{range .Routes}}
+        <tr>
+          <td class="mono"><a href="https://{{.Domain}}" target="_blank" rel="noopener">{{.Domain}}</a></td>
+          <td><a href="/projects/{{.ProjectID}}?tab=domains"><strong>{{.ProjectName}}</strong></a></td>
+          <td class="mono small">{{.ServiceName}}:{{.TargetPort}}</td>
+          <td>
+            {{if .CFRecordID}}
+              <span class="pill {{if .CFProxied}}pill-syncing{{else}}pill-healthy{{end}}">Cloudflare · {{if .CFProxied}}Proxied{{else}}DNS only{{end}}</span>
+            {{else}}
+              <span class="pill pill-neutral">Manual DNS</span>
+            {{end}}
+          </td>
+          <td class="right"><a href="/projects/{{.ProjectID}}?tab=domains" class="btn btn-xs btn-secondary">Open →</a></td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+  {{else}}
+    <div class="empty-inline"><p class="muted">No domains attached yet. Open any application's <strong>Domains</strong> tab or set a dashboard domain in <a href="/settings#ingress">Settings → Ingress</a>.</p></div>
+  {{end}}
+</div>
+{{end}}

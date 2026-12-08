@@ -95,10 +95,24 @@
 
   <div class="card" style="margin-bottom:16px;">
     <h2>Attach domain or subdomain</h2>
-    <p class="muted small">Routes HTTPS traffic via Caddy directly to the service inside <code>stello_ingress</code> — your Compose file does not need host <code>ports:</code>. Point the domain's DNS A/AAAA record to this server first.</p>
+    <p class="muted small">Routes HTTPS traffic via Caddy directly to the service inside <code>stello_ingress</code> — your Compose file does not need host <code>ports:</code>. Manage Cloudflare TLD zones in <a href="/domains">Domains</a>.</p>
     <form method="post" action="/projects/{{.Project.ID}}/routes" class="stack" style="margin-top:12px;">
       <div class="route-add-form">
-        <input type="text" name="domain" placeholder="api.example.com" required class="mono">
+        {{if .BaseDomains}}
+        <div class="subdomain-combo" id="route-subdomain-wrap">
+          <input type="text" name="subdomain" id="route-subdomain-input" placeholder="sub (blank = apex)" pattern="[A-Za-z0-9.-]*" class="mono">
+          <span class="subdomain-dot">.</span>
+          <select name="base_domain_id" id="route-base-sel" onchange="onRouteBaseDomainChange(this)">
+            {{range .BaseDomains}}
+              <option value="{{.ID}}" data-provider="{{.Provider}}" data-proxied="{{if .Proxied}}1{{else}}0{{end}}">{{.Domain}}</option>
+            {{end}}
+            <option value="0" data-provider="manual" data-proxied="0">Custom hostname…</option>
+          </select>
+        </div>
+        <input type="text" name="domain" id="route-custom-domain" placeholder="api.example.com" class="mono hidden">
+        {{else}}
+        <input type="text" name="domain" id="route-custom-domain" placeholder="api.example.com" required class="mono">
+        {{end}}
         {{if .ComposeServices}}
         <select name="service_name" required>
           {{range .ComposeServices}}<option value="{{.}}">{{.}}</option>{{end}}
@@ -110,6 +124,16 @@
         <label class="check"><input type="checkbox" name="redeploy" checked> Sync network</label>
         <button type="submit" class="btn btn-primary btn-sm">Add domain</button>
       </div>
+      {{if .BaseDomains}}
+      <div class="actions hidden" id="route-auto-dns-wrap" style="gap:16px;">
+        <label class="check">
+          <input type="checkbox" name="auto_dns" checked> Auto-create/update Cloudflare DNS <code>A</code> record
+        </label>
+        <label class="check">
+          <input type="checkbox" name="cf_proxied" id="route-cf-proxied"> Cloudflare proxy (uncheck for DNS-only, e.g. mail)
+        </label>
+      </div>
+      {{end}}
       <details class="details-box">
         <summary>Optional custom Caddy directives for this site block</summary>
         <div style="margin-top:10px;">
@@ -129,7 +153,7 @@
             <th>Service</th>
             <th>Port</th>
             <th>Upstream target</th>
-            <th>Directives</th>
+            <th>DNS / Directives</th>
             <th class="right">Actions</th>
           </tr>
         </thead>
@@ -140,7 +164,12 @@
             <td class="mono">{{.ServiceName}}</td>
             <td class="mono">{{.TargetPort}}</td>
             <td class="mono small muted">{{.Alias}}:{{.TargetPort}}</td>
-            <td class="small">{{if .CustomDirectives}}<span class="pill pill-neutral">Custom</span>{{else}}<span class="muted">Default proxy</span>{{end}}</td>
+            <td class="small">
+              {{if .CFRecordID}}
+                <span class="pill {{if .CFProxied}}pill-syncing{{else}}pill-healthy{{end}}">Cloudflare · {{if .CFProxied}}Proxied{{else}}DNS only{{end}}</span>
+              {{end}}
+              {{if .CustomDirectives}}<span class="pill pill-neutral">Custom</span>{{else if not .CFRecordID}}<span class="muted">Default proxy</span>{{end}}
+            </td>
             <td class="right actions-cell">
               <button type="button" class="btn btn-xs btn-secondary"
                       data-route-id="{{.ID}}"
@@ -148,6 +177,8 @@
                       data-service="{{.ServiceName}}"
                       data-port="{{.TargetPort}}"
                       data-directives="{{.CustomDirectives}}"
+                      data-cf-managed="{{if .CFRecordID}}1{{else}}0{{end}}"
+                      data-cf-proxied="{{if .CFProxied}}1{{else}}0{{end}}"
                       onclick="openEditRouteModal(this)">Edit</button>
               <form method="post" action="/projects/{{$.Project.ID}}/routes/{{.ID}}/delete" class="inline-form" onsubmit="return confirm('Remove domain {{.Domain}}?')">
                 <button type="submit" class="btn btn-xs btn-danger">Delete</button>
@@ -189,6 +220,9 @@
           <input type="number" id="edit-route-port" name="target_port" min="1" max="65535" required class="mono">
         </label>
       </div>
+      <label class="check hidden" id="edit-route-cf-wrap">
+        <input type="checkbox" id="edit-route-cf-proxied" name="cf_proxied"> Cloudflare proxy (uncheck for DNS-only, e.g. mail)
+      </label>
       <label class="field">
         <span>Custom Caddy directives (optional)</span>
         <textarea id="edit-route-directives" name="custom_directives" rows="5" class="mono" placeholder="encode zstd gzip"></textarea>

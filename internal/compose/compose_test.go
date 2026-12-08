@@ -144,11 +144,11 @@ func TestParseContainerNames(t *testing.T) {
 	yml := []byte(`
 services:
   be:
-    image: ghcr.io/org/nepx-be:latest
-    container_name: /nepx-be
+    image: ghcr.io/org/app-be:latest
+    container_name: /app-be
   fe:
-    image: ghcr.io/org/nepx-fe:latest
-    container_name: nepx-fe
+    image: ghcr.io/org/app-fe:latest
+    container_name: app-fe
   worker:
     image: alpine
 `)
@@ -156,8 +156,8 @@ services:
 	if err != nil {
 		t.Fatalf("ParseContainerNames: %v", err)
 	}
-	if len(got) != 2 || got[0] != "nepx-be" || got[1] != "nepx-fe" {
-		t.Fatalf("got %v, want [nepx-be nepx-fe]", got)
+	if len(got) != 2 || got[0] != "app-be" || got[1] != "app-fe" {
+		t.Fatalf("got %v, want [app-be app-fe]", got)
 	}
 }
 
@@ -174,9 +174,9 @@ func TestParseImageRepos(t *testing.T) {
 	yml := []byte(`
 services:
   be:
-    image: ghcr.io/dovakiin0/reqva-be:d1a6f5b
+    image: ghcr.io/example/app-be:d1a6f5b
   fe:
-    image: ghcr.io/dovakiin0/reqva-fe:0cf326e@sha256:abcdef
+    image: ghcr.io/example/app-fe:0cf326e@sha256:abcdef
   reg:
     image: localhost:5000/org/svc:v2
   reg_untagged:
@@ -196,8 +196,8 @@ services:
 	}
 	want := []string{
 		"alpine",
-		"ghcr.io/dovakiin0/reqva-be",
-		"ghcr.io/dovakiin0/reqva-fe",
+		"ghcr.io/example/app-be",
+		"ghcr.io/example/app-fe",
 		"ghcr.io/org/worker",
 		"localhost:5000/org/other",
 		"localhost:5000/org/svc",
@@ -214,20 +214,20 @@ services:
 }
 
 func TestSelectUnusedImages(t *testing.T) {
-	raw := []byte(`sha256:aaa111|ghcr.io/dovakiin0/reqva-be:d1a6f5b
-sha256:aaa111|ghcr.io/dovakiin0/reqva-be:latest
-sha256:bbb222|ghcr.io/dovakiin0/reqva-be:0935812
-sha256:ccc333|ghcr.io/dovakiin0/reqva-be:0cf326e
-sha256:ddd444|ghcr.io/dovakiin0/reqva-be:<none>
-sha256:bbb222|ghcr.io/dovakiin0/reqva-be:0935812
+	raw := []byte(`sha256:aaa111|ghcr.io/example/app-be:d1a6f5b
+sha256:aaa111|ghcr.io/example/app-be:latest
+sha256:bbb222|ghcr.io/example/app-be:0935812
+sha256:ccc333|ghcr.io/example/app-be:0cf326e
+sha256:ddd444|ghcr.io/example/app-be:<none>
+sha256:bbb222|ghcr.io/example/app-be:0935812
 `)
 	used := map[string]bool{
 		"sha256:aaa111": true,
 	}
 	got := selectUnusedImages(raw, used)
 	want := []string{
-		"ghcr.io/dovakiin0/reqva-be:0935812",
-		"ghcr.io/dovakiin0/reqva-be:0cf326e",
+		"ghcr.io/example/app-be:0935812",
+		"ghcr.io/example/app-be:0cf326e",
 		"sha256:ddd444",
 	}
 	if len(got) != len(want) {
@@ -236,6 +236,36 @@ sha256:bbb222|ghcr.io/dovakiin0/reqva-be:0935812
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+}
+
+func TestIsConflictingStelloContainer(t *testing.T) {
+	yml := []byte(`
+services:
+  web-fe:
+    container_name: /web-fe
+    image: alpine
+`)
+	svcs, err := ParseContainerServices(yml)
+	if err != nil || svcs["web-fe"] != "web-fe" {
+		t.Fatalf("ParseContainerServices: %+v err=%v", svcs, err)
+	}
+
+	cases := []struct {
+		name                             string
+		managed, eProj, eSvc, tProj, tSvc string
+		want                             bool
+	}{
+		{"same project same service", "true", "web-fe", "web-fe", "web-fe", "web-fe", false},
+		{"same project renamed service", "true", "web-fe", "web", "web-fe", "web-fe", true},
+		{"different project", "true", "old-stack", "web-fe", "web-fe", "web-fe", true},
+		{"unmanaged container", "false", "web-fe", "web", "web-fe", "web-fe", false},
+		{"missing managed label", "", "other", "web", "web-fe", "web-fe", false},
+	}
+	for _, tc := range cases {
+		if got := isConflictingStelloContainer(tc.managed, tc.eProj, tc.eSvc, tc.tProj, tc.tSvc); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }

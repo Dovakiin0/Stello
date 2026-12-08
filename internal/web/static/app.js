@@ -212,6 +212,9 @@ document.addEventListener("DOMContentLoaded", () => {
     filterApps();
   }
 
+  const routeBaseSel = document.getElementById("route-base-sel");
+  if (routeBaseSel) onRouteBaseDomainChange(routeBaseSel);
+
   const guide = document.getElementById("secrets-guide");
   if (guide && guide.dataset.explicit !== "1") {
     try {
@@ -466,11 +469,47 @@ function openEditRouteModal(btn) {
   const svc = document.getElementById("edit-route-service");
   const port = document.getElementById("edit-route-port");
   const dir = document.getElementById("edit-route-directives");
+  const cfWrap = document.getElementById("edit-route-cf-wrap");
+  const cfProxied = document.getElementById("edit-route-cf-proxied");
   if (dom) dom.value = btn.dataset.domain || "";
   if (svc) svc.value = btn.dataset.service || "";
   if (port) port.value = btn.dataset.port || "";
   if (dir) dir.value = btn.dataset.directives || "";
+  if (cfWrap) cfWrap.classList.toggle("hidden", btn.dataset.cfManaged !== "1");
+  if (cfProxied) cfProxied.checked = btn.dataset.cfProxied === "1";
   openModal("edit-route-modal");
+}
+
+function toggleBaseDomainProvider(sel) {
+  const cfWrap = document.getElementById("cf-zone-fields");
+  if (!cfWrap) return;
+  cfWrap.classList.toggle("hidden", sel.value !== "cloudflare");
+}
+
+function onRouteBaseDomainChange(sel) {
+  const subWrap = document.getElementById("route-subdomain-wrap");
+  const subInput = document.getElementById("route-subdomain-input");
+  const customInput = document.getElementById("route-custom-domain");
+  const autoDns = document.getElementById("route-auto-dns-wrap");
+  const cfProxied = document.getElementById("route-cf-proxied");
+  const isCustom = sel.value === "0";
+  const opt = sel.options?.[sel.selectedIndex];
+  const isCF = opt?.dataset?.provider === "cloudflare";
+
+  if (subInput) subInput.classList.toggle("hidden", isCustom);
+  const dot = subWrap?.querySelector(".subdomain-dot");
+  if (dot) dot.classList.toggle("hidden", isCustom);
+
+  if (customInput) {
+    customInput.classList.toggle("hidden", !isCustom);
+    customInput.required = isCustom;
+  }
+  if (autoDns) {
+    autoDns.classList.toggle("hidden", isCustom || !isCF);
+  }
+  if (cfProxied && !isCustom && isCF) {
+    cfProxied.checked = opt?.dataset?.proxied === "1";
+  }
 }
 
 function copyText(text, btn) {

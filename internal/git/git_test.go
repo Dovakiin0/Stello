@@ -115,7 +115,7 @@ func TestSyncListAndSelectiveHash(t *testing.T) {
 func TestRelativeRepoDirListAndHash(t *testing.T) {
 	tmp := t.TempDir()
 	relRepo := filepath.Join("data", "repos", "1")
-	fullApp := filepath.Join(tmp, relRepo, "apps", "reqva-be")
+	fullApp := filepath.Join(tmp, relRepo, "apps", "app-be")
 	if err := os.MkdirAll(fullApp, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -126,10 +126,10 @@ func TestRelativeRepoDirListAndHash(t *testing.T) {
 	t.Chdir(tmp)
 
 	files, err := ListComposeFiles(relRepo)
-	if err != nil || len(files) != 1 || files[0] != "apps/reqva-be/docker-compose.yml" {
+	if err != nil || len(files) != 1 || files[0] != "apps/app-be/docker-compose.yml" {
 		t.Fatalf("ListComposeFiles relative got %v err=%v", files, err)
 	}
-	h, err := HashProjectFiles(relRepo, "apps/reqva-be/docker-compose.yml", "apps/reqva-be")
+	h, err := HashProjectFiles(relRepo, "apps/app-be/docker-compose.yml", "apps/app-be")
 	if err != nil || h == "" {
 		t.Fatalf("HashProjectFiles relative got %q err=%v", h, err)
 	}

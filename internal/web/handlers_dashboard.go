@@ -176,6 +176,7 @@ func (s *Server) handleProjectDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	ingCfg, _ := s.db.GetIngressConfig()
 	ingEnabled := ingCfg != nil && ingCfg.Enabled
+	baseDomains, _ := s.db.ListBaseDomains()
 
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
@@ -216,6 +217,7 @@ func (s *Server) handleProjectDetail(w http.ResponseWriter, r *http.Request) {
 		"ComposeYAML":     composeYAML,
 		"ComposeServices": composeServices,
 		"Routes":          routes,
+		"BaseDomains":     baseDomains,
 		"IngressEnabled":  ingEnabled,
 	}))
 }

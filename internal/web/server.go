@@ -122,6 +122,7 @@ func NewServer(cfg config.Config, d *db.DB, v *crypto.Vault, rec *reconciler.Rec
 		"auth.html",
 		"dashboard.html",
 		"project.html",
+		"domains.html",
 		"repos.html",
 		"notifications.html",
 		"settings.html",
@@ -222,6 +223,10 @@ func (s *Server) routes() {
 	uiMux.HandleFunc("POST /projects/{id}/routes/{routeId}/update", s.requireAuth(s.handleUpdateRoute))
 	uiMux.HandleFunc("POST /projects/{id}/routes/{routeId}/delete", s.requireAuth(s.handleDeleteRoute))
 
+	uiMux.HandleFunc("GET /domains", s.requireAuth(s.handleDomainsPage))
+	uiMux.HandleFunc("POST /domains/zones", s.requireAuth(s.handleCreateBaseDomain))
+	uiMux.HandleFunc("POST /domains/zones/{id}/delete", s.requireAuth(s.handleDeleteBaseDomain))
+
 	uiMux.HandleFunc("GET /repo", s.requireAuth(s.handleRepoPage))
 	uiMux.HandleFunc("POST /repo", s.requireAuth(s.handleSaveRepo))
 	uiMux.HandleFunc("POST /repo/sync-mode", s.requireAuth(s.handleRepoSyncMode))
@@ -262,6 +267,9 @@ func (s *Server) withShellData(r *http.Request, nav, title string, extra map[str
 	}
 	if projs, err := s.db.ListProjects(); err == nil {
 		data["AppCount"] = len(projs)
+	}
+	if rts, err := s.db.ListAllRoutes(); err == nil {
+		data["RouteCount"] = len(rts)
 	}
 	if repo, err := s.db.GetPrimaryRepository(); err == nil && repo != nil {
 		data["RepoConnected"] = true

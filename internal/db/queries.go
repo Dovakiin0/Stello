@@ -687,12 +687,68 @@ func (d *DB) SaveIngressConfig(cfg *IngressConfig) error {
 	return err
 }
 
+func (d *DB) CreateBaseDomain(b *BaseDomain) (int64, error) {
+	now := time.Now().UTC()
+	res, err := d.conn.Exec(`
+		INSERT INTO base_domains (domain, provider, cf_api_token_enc, cf_zone_id, target_ip, proxied, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		b.Domain, b.Provider, b.CFAPITokenEnc, b.CFZoneID, b.TargetIP, boolInt(b.Proxied), now,
+	)
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	b.ID = id
+	b.CreatedAt = now
+	return id, err
+}
+
+func (d *DB) GetBaseDomain(id int64) (*BaseDomain, error) {
+	var b BaseDomain
+	var proxied int
+	err := d.conn.QueryRow(`
+		SELECT id, domain, provider, cf_api_token_enc, cf_zone_id, target_ip, proxied, created_at
+		FROM base_domains WHERE id = ?`, id,
+	).Scan(&b.ID, &b.Domain, &b.Provider, &b.CFAPITokenEnc, &b.CFZoneID, &b.TargetIP, &proxied, &b.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	b.Proxied = proxied == 1
+	return &b, nil
+}
+
+func (d *DB) ListBaseDomains() ([]BaseDomain, error) {
+	rows, err := d.conn.Query(`
+		SELECT id, domain, provider, cf_api_token_enc, cf_zone_id, target_ip, proxied, created_at
+		FROM base_domains ORDER BY domain ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []BaseDomain
+	for rows.Next() {
+		var b BaseDomain
+		var proxied int
+		if err := rows.Scan(&b.ID, &b.Domain, &b.Provider, &b.CFAPITokenEnc, &b.CFZoneID, &b.TargetIP, &proxied, &b.CreatedAt); err != nil {
+			return nil, err
+		}
+		b.Proxied = proxied == 1
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) DeleteBaseDomain(id int64) error {
+	_, err := d.conn.Exec(`DELETE FROM base_domains WHERE id = ?`, id)
+	return err
+}
+
 func (d *DB) CreateRoute(r *Route) (int64, error) {
 	now := time.Now().UTC()
 	res, err := d.conn.Exec(`
-		INSERT INTO routes (project_id, domain, service_name, target_port, custom_directives, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		r.ProjectID, r.Domain, r.ServiceName, r.TargetPort, r.CustomDirectives, now, now,
+		INSERT INTO routes (project_id, domain, service_name, target_port, custom_directives, base_domain_id, cf_zone_id, cf_record_id, cf_proxied, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ProjectID, r.Domain, r.ServiceName, r.TargetPort, r.CustomDirectives, r.BaseDomainID, r.CFZoneID, r.CFRecordID, boolInt(r.CFProxied), now, now,
 	)
 	if err != nil {
 		return 0, err
@@ -708,9 +764,9 @@ func (d *DB) UpdateRoute(r *Route) error {
 	now := time.Now().UTC()
 	_, err := d.conn.Exec(`
 		UPDATE routes
-		SET domain = ?, service_name = ?, target_port = ?, custom_directives = ?, updated_at = ?
+		SET domain = ?, service_name = ?, target_port = ?, custom_directives = ?, cf_record_id = ?, cf_proxied = ?, updated_at = ?
 		WHERE id = ? AND project_id = ?`,
-		r.Domain, r.ServiceName, r.TargetPort, r.CustomDirectives, now, r.ID, r.ProjectID,
+		r.Domain, r.ServiceName, r.TargetPort, r.CustomDirectives, r.CFRecordID, boolInt(r.CFProxied), now, r.ID, r.ProjectID,
 	)
 	if err == nil {
 		r.UpdatedAt = now
@@ -720,16 +776,20 @@ func (d *DB) UpdateRoute(r *Route) error {
 
 func (d *DB) GetRoute(id int64) (*Route, error) {
 	var r Route
+	var cfProxied int
 	err := d.conn.QueryRow(`
-		SELECT rt.id, rt.project_id, rt.domain, rt.service_name, rt.target_port, rt.custom_directives, rt.created_at, rt.updated_at,
+		SELECT rt.id, rt.project_id, rt.domain, rt.service_name, rt.target_port, rt.custom_directives,
+		       rt.base_domain_id, rt.cf_zone_id, rt.cf_record_id, rt.cf_proxied, rt.created_at, rt.updated_at,
 		       p.slug, p.name
 		FROM routes rt
 		JOIN projects p ON p.id = rt.project_id
 		WHERE rt.id = ?`, id,
-	).Scan(&r.ID, &r.ProjectID, &r.Domain, &r.ServiceName, &r.TargetPort, &r.CustomDirectives, &r.CreatedAt, &r.UpdatedAt, &r.ProjectSlug, &r.ProjectName)
+	).Scan(&r.ID, &r.ProjectID, &r.Domain, &r.ServiceName, &r.TargetPort, &r.CustomDirectives,
+		&r.BaseDomainID, &r.CFZoneID, &r.CFRecordID, &cfProxied, &r.CreatedAt, &r.UpdatedAt, &r.ProjectSlug, &r.ProjectName)
 	if err != nil {
 		return nil, err
 	}
+	r.CFProxied = cfProxied == 1
 	return &r, nil
 }
 
@@ -740,7 +800,8 @@ func (d *DB) DeleteRoute(projectID, routeID int64) error {
 
 func (d *DB) ListRoutesByProject(projectID int64) ([]Route, error) {
 	return d.listRoutesQuery(`
-		SELECT rt.id, rt.project_id, rt.domain, rt.service_name, rt.target_port, rt.custom_directives, rt.created_at, rt.updated_at,
+		SELECT rt.id, rt.project_id, rt.domain, rt.service_name, rt.target_port, rt.custom_directives,
+		       rt.base_domain_id, rt.cf_zone_id, rt.cf_record_id, rt.cf_proxied, rt.created_at, rt.updated_at,
 		       p.slug, p.name
 		FROM routes rt
 		JOIN projects p ON p.id = rt.project_id
@@ -750,7 +811,8 @@ func (d *DB) ListRoutesByProject(projectID int64) ([]Route, error) {
 
 func (d *DB) ListAllRoutes() ([]Route, error) {
 	return d.listRoutesQuery(`
-		SELECT rt.id, rt.project_id, rt.domain, rt.service_name, rt.target_port, rt.custom_directives, rt.created_at, rt.updated_at,
+		SELECT rt.id, rt.project_id, rt.domain, rt.service_name, rt.target_port, rt.custom_directives,
+		       rt.base_domain_id, rt.cf_zone_id, rt.cf_record_id, rt.cf_proxied, rt.created_at, rt.updated_at,
 		       p.slug, p.name
 		FROM routes rt
 		JOIN projects p ON p.id = rt.project_id
@@ -766,9 +828,12 @@ func (d *DB) listRoutesQuery(q string, args ...any) ([]Route, error) {
 	var out []Route
 	for rows.Next() {
 		var r Route
-		if err := rows.Scan(&r.ID, &r.ProjectID, &r.Domain, &r.ServiceName, &r.TargetPort, &r.CustomDirectives, &r.CreatedAt, &r.UpdatedAt, &r.ProjectSlug, &r.ProjectName); err != nil {
+		var cfProxied int
+		if err := rows.Scan(&r.ID, &r.ProjectID, &r.Domain, &r.ServiceName, &r.TargetPort, &r.CustomDirectives,
+			&r.BaseDomainID, &r.CFZoneID, &r.CFRecordID, &cfProxied, &r.CreatedAt, &r.UpdatedAt, &r.ProjectSlug, &r.ProjectName); err != nil {
 			return nil, err
 		}
+		r.CFProxied = cfProxied == 1
 		out = append(out, r)
 	}
 	return out, rows.Err()

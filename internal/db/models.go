@@ -101,6 +101,17 @@ type IngressConfig struct {
 	UpdatedAt       time.Time
 }
 
+type BaseDomain struct {
+	ID            int64
+	Domain        string
+	Provider      string // manual | cloudflare
+	CFAPITokenEnc string
+	CFZoneID      string
+	TargetIP      string
+	Proxied       bool
+	CreatedAt     time.Time
+}
+
 type Route struct {
 	ID               int64
 	ProjectID        int64
@@ -108,6 +119,10 @@ type Route struct {
 	ServiceName      string
 	TargetPort       int
 	CustomDirectives string
+	BaseDomainID     int64
+	CFZoneID         string
+	CFRecordID       string
+	CFProxied        bool
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
 

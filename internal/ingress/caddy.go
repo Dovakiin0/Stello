@@ -278,6 +278,7 @@ func (m *Manager) Apply(ctx context.Context) error {
 		"--name", ContainerName,
 		"--restart", "unless-stopped",
 		"--network", NetworkName,
+		"--add-host", "host.docker.internal:host-gateway",
 		"-p", "80:80",
 		"-p", "443:443",
 		"-p", "443:443/udp",

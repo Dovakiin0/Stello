@@ -168,7 +168,7 @@ func TestStartupReconcileHealsSplitAndFailedApp(t *testing.T) {
 	runGit(t, tmp, "clone", origin, work)
 	runGit(t, work, "checkout", "-b", "main")
 	_ = os.MkdirAll(filepath.Join(work, "apps/old-stack"), 0o755)
-	_ = os.WriteFile(filepath.Join(work, "apps/old-stack/docker-compose.yml"), []byte("services:\n  be:\n    container_name: nepx-be\n    image: alpine:1\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(work, "apps/old-stack/docker-compose.yml"), []byte("services:\n  be:\n    container_name: split-be\n    image: alpine:1\n"), 0o644)
 	runGit(t, work, "add", ".")
 	runGit(t, work, "commit", "-m", "init old-stack")
 	runGit(t, work, "push", "-u", "origin", "main")
@@ -199,16 +199,16 @@ func TestStartupReconcileHealsSplitAndFailedApp(t *testing.T) {
 		return err == nil && len(projs) == 1 && projs[0].SyncStatus == "synced"
 	})
 
-	// Push split commit that removes old-stack and adds nepx-be.
+	// Push split commit that removes old-stack and adds split-be.
 	_ = os.RemoveAll(filepath.Join(work, "apps/old-stack"))
-	_ = os.MkdirAll(filepath.Join(work, "apps/nepx-be"), 0o755)
-	_ = os.WriteFile(filepath.Join(work, "apps/nepx-be/docker-compose.yml"), []byte("services:\n  nepx-be:\n    container_name: nepx-be\n    image: alpine:1\n"), 0o644)
+	_ = os.MkdirAll(filepath.Join(work, "apps/split-be"), 0o755)
+	_ = os.WriteFile(filepath.Join(work, "apps/split-be/docker-compose.yml"), []byte("services:\n  split-be:\n    container_name: split-be\n    image: alpine:1\n"), 0o644)
 	runGit(t, work, "add", "-A")
-	runGit(t, work, "commit", "-m", "split nepx-be")
+	runGit(t, work, "commit", "-m", "split split-be")
 	runGit(t, work, "push", "origin", "main")
 
 	// Simulate pre-upgrade server state: local clone + LastCommitSHA are already at HEAD,
-	// old-stack was never pruned, and nepx-be is stuck in failed state with empty LastDeployedHash.
+	// old-stack was never pruned, and split-be is stuck in failed state with empty LastDeployedHash.
 	newSHA, newMsg, err := git.SyncRepo(context.Background(), r1.RepoDir(repo.ID), origin, "main", git.Auth{Type: "none"})
 	if err != nil {
 		t.Fatal(err)
@@ -218,14 +218,14 @@ func TestStartupReconcileHealsSplitAndFailedApp(t *testing.T) {
 	}
 	if _, err := d.CreateProject(&db.Project{
 		RepoID:      repo.ID,
-		Name:        "nepx-be",
-		Slug:        "nepx-be",
-		ComposePath: "apps/nepx-be/docker-compose.yml",
-		WatchDir:    "apps/nepx-be",
+		Name:        "split-be",
+		Slug:        "split-be",
+		ComposePath: "apps/split-be/docker-compose.yml",
+		WatchDir:    "apps/split-be",
 		AutoSync:    true,
 		PullImages:  true,
 		SyncStatus:  "failed",
-		LastError:   `Conflict. The container name "/nepx-be" is already in use`,
+		LastError:   `Conflict. The container name "/split-be" is already in use`,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -252,14 +252,14 @@ func TestStartupReconcileHealsSplitAndFailedApp(t *testing.T) {
 
 	waitUntil(t, func() bool {
 		projs, err := d.ListProjectsByRepo(repo.ID)
-		return err == nil && len(projs) == 1 && projs[0].Slug == "nepx-be" &&
+		return err == nil && len(projs) == 1 && projs[0].Slug == "split-be" &&
 			projs[0].SyncStatus == "synced" && projs[0].LastDeployedHash != ""
 	})
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(events) != 2 || events[0] != "down:old-stack" || events[1] != "deploy:nepx-be" {
-		t.Fatalf("expected [down:old-stack deploy:nepx-be], got %v", events)
+	if len(events) != 2 || events[0] != "down:old-stack" || events[1] != "deploy:split-be" {
+		t.Fatalf("expected [down:old-stack deploy:split-be], got %v", events)
 	}
 }
 

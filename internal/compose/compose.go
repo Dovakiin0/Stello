@@ -75,8 +75,8 @@ func ParseServices(composeYAML []byte) ([]string, error) {
 	return names, nil
 }
 
-// ParseContainerNames extracts sorted explicit container_name values from a compose YAML.
-func ParseContainerNames(composeYAML []byte) ([]string, error) {
+// ParseContainerServices extracts explicit container_name -> service_name mappings from a compose YAML.
+func ParseContainerServices(composeYAML []byte) (map[string]string, error) {
 	var doc struct {
 		Services map[string]struct {
 			ContainerName string `yaml:"container_name"`
@@ -85,14 +85,25 @@ func ParseContainerNames(composeYAML []byte) ([]string, error) {
 	if err := yaml.Unmarshal(composeYAML, &doc); err != nil {
 		return nil, err
 	}
-	seen := make(map[string]bool)
-	var names []string
-	for _, svc := range doc.Services {
+	out := make(map[string]string)
+	for svcName, svc := range doc.Services {
 		cn := strings.TrimPrefix(strings.TrimSpace(svc.ContainerName), "/")
-		if cn != "" && !seen[cn] {
-			seen[cn] = true
-			names = append(names, cn)
+		if cn != "" {
+			out[cn] = svcName
 		}
+	}
+	return out, nil
+}
+
+// ParseContainerNames extracts sorted explicit container_name values from a compose YAML.
+func ParseContainerNames(composeYAML []byte) ([]string, error) {
+	m, err := ParseContainerServices(composeYAML)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(m))
+	for cn := range m {
+		names = append(names, cn)
 	}
 	sort.Strings(names)
 	return names, nil
@@ -498,8 +509,8 @@ func Deploy(ctx context.Context, opts DeployOptions, logOut io.Writer) error {
 	}
 
 	scrubber := NewSecretScrubber(logOut, scrubMap)
-	if containerNames, err := ParseContainerNames(rawYAML); err == nil && len(containerNames) > 0 {
-		removeConflictingStelloContainers(ctx, opts.Slug, containerNames, scrubber)
+	if containerSvcs, err := ParseContainerServices(rawYAML); err == nil && len(containerSvcs) > 0 {
+		removeConflictingStelloContainers(ctx, opts.Slug, containerSvcs, scrubber)
 	}
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	cmd.Dir = composeDir
@@ -630,19 +641,36 @@ func ServiceLogs(ctx context.Context, slug, service string, tail int) (string, e
 	return string(out), nil
 }
 
-func removeConflictingStelloContainers(ctx context.Context, slug string, names []string, logOut io.Writer) {
+func isConflictingStelloContainer(managed, existingProj, existingSvc, targetProj, targetSvc string) bool {
+	if managed != "true" {
+		return false
+	}
+	if existingProj != targetProj {
+		return true
+	}
+	return existingSvc != "" && targetSvc != "" && existingSvc != targetSvc
+}
+
+func removeConflictingStelloContainers(ctx context.Context, slug string, containerServices map[string]string, logOut io.Writer) {
+	names := make([]string, 0, len(containerServices))
+	for name := range containerServices {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
 	for _, name := range names {
+		targetSvc := containerServices[name]
 		insp := exec.CommandContext(ctx, "docker", "inspect", "--format",
-			`{{index .Config.Labels "stello.managed"}}|{{index .Config.Labels "stello.project"}}`, name)
+			`{{index .Config.Labels "stello.managed"}}|{{index .Config.Labels "stello.project"}}|{{index .Config.Labels "com.docker.compose.service"}}`, name)
 		out, err := insp.Output()
 		if err != nil {
 			continue
 		}
-		parts := strings.SplitN(strings.TrimSpace(string(out)), "|", 2)
-		if len(parts) != 2 || parts[0] != "true" || parts[1] == slug {
+		parts := strings.SplitN(strings.TrimSpace(string(out)), "|", 3)
+		if len(parts) != 3 || !isConflictingStelloContainer(parts[0], parts[1], parts[2], slug, targetSvc) {
 			continue
 		}
-		_, _ = fmt.Fprintf(logOut, "[stello] removing stale container /%s (previously owned by project %s)\n", name, parts[1])
+		_, _ = fmt.Fprintf(logOut, "[stello] removing stale container /%s (previously %s/%s)\n", name, parts[1], parts[2])
 		rm := exec.CommandContext(ctx, "docker", "rm", "-f", name)
 		if rmOut, rmErr := rm.CombinedOutput(); rmErr != nil {
 			_, _ = fmt.Fprintf(logOut, "[stello] warning: failed to remove /%s: %s\n", name, strings.TrimSpace(string(rmOut)))

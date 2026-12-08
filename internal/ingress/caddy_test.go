@@ -8,7 +8,7 @@ import (
 )
 
 func TestServiceAliasAndValidateDomain(t *testing.T) {
-	if got := ServiceAlias("nepx-be", "api_v2"); got != "stello-nepx-be-api-v2" {
+	if got := ServiceAlias("demo-be", "api_v2"); got != "stello-demo-be-api-v2" {
 		t.Fatalf("unexpected alias: %q", got)
 	}
 
@@ -57,7 +57,7 @@ func TestRenderCaddyfile(t *testing.T) {
 	routes := []db.Route{
 		{
 			Domain:           "api.example.com",
-			ProjectSlug:      "nepx-be",
+			ProjectSlug:      "demo-be",
 			ServiceName:      "be",
 			TargetPort:       3000,
 			CustomDirectives: "encode zstd gzip\nrequest_body {\n\tmax_size 25MB\n}",
@@ -71,7 +71,7 @@ func TestRenderCaddyfile(t *testing.T) {
 		"ops.example.com {",
 		"reverse_proxy unix//etc/caddy/stello.sock",
 		"api.example.com {",
-		"reverse_proxy stello-nepx-be-be:3000",
+		"reverse_proxy stello-demo-be-be:3000",
 		"encode zstd gzip",
 		"cdn.example.com {",
 	}

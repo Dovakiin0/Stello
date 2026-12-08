@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 
 	_ "modernc.org/sqlite"
 )
@@ -154,10 +155,37 @@ CREATE TABLE IF NOT EXISTS routes (
 	service_name TEXT NOT NULL,
 	target_port INTEGER NOT NULL,
 	custom_directives TEXT NOT NULL DEFAULT '',
+	base_domain_id INTEGER NOT NULL DEFAULT 0,
+	cf_zone_id TEXT NOT NULL DEFAULT '',
+	cf_record_id TEXT NOT NULL DEFAULT '',
+	cf_proxied INTEGER NOT NULL DEFAULT 0,
 	created_at DATETIME NOT NULL,
 	updated_at DATETIME NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS base_domains (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	domain TEXT UNIQUE NOT NULL,
+	provider TEXT NOT NULL DEFAULT 'manual',
+	cf_api_token_enc TEXT NOT NULL DEFAULT '',
+	cf_zone_id TEXT NOT NULL DEFAULT '',
+	target_ip TEXT NOT NULL DEFAULT '',
+	proxied INTEGER NOT NULL DEFAULT 0,
+	created_at DATETIME NOT NULL
+);
 `
-	_, err := d.conn.Exec(schema)
-	return err
+	if _, err := d.conn.Exec(schema); err != nil {
+		return err
+	}
+	for _, colSQL := range []string{
+		`ALTER TABLE routes ADD COLUMN base_domain_id INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE routes ADD COLUMN cf_zone_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE routes ADD COLUMN cf_record_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE routes ADD COLUMN cf_proxied INTEGER NOT NULL DEFAULT 0`,
+	} {
+		if _, err := d.conn.Exec(colSQL); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return err
+		}
+	}
+	return nil
 }

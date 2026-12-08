@@ -214,7 +214,34 @@ func TestIngressConfigAndRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r1 := &Route{ProjectID: proj.ID, Domain: "api.example.com", ServiceName: "api", TargetPort: 3000, CustomDirectives: "encode zstd gzip"}
+	// BaseDomain CRUD
+	bd := &BaseDomain{
+		Domain:        "example.com",
+		Provider:      "cloudflare",
+		CFAPITokenEnc: "enc_cf_tok",
+		CFZoneID:      "zone123",
+		TargetIP:      "203.0.113.10",
+		Proxied:       false,
+	}
+	if _, err := d.CreateBaseDomain(bd); err != nil {
+		t.Fatalf("CreateBaseDomain: %v", err)
+	}
+	bds, err := d.ListBaseDomains()
+	if err != nil || len(bds) != 1 || bds[0].CFZoneID != "zone123" {
+		t.Fatalf("ListBaseDomains: %+v err=%v", bds, err)
+	}
+
+	r1 := &Route{
+		ProjectID:        proj.ID,
+		Domain:           "api.example.com",
+		ServiceName:      "api",
+		TargetPort:       3000,
+		CustomDirectives: "encode zstd gzip",
+		BaseDomainID:     bd.ID,
+		CFZoneID:         "zone123",
+		CFRecordID:       "rec456",
+		CFProxied:        true,
+	}
 	if _, err := d.CreateRoute(r1); err != nil {
 		t.Fatalf("CreateRoute: %v", err)
 	}
@@ -224,12 +251,17 @@ func TestIngressConfigAndRoutes(t *testing.T) {
 	}
 
 	r1.TargetPort = 4000
+	r1.CFProxied = false
 	if err := d.UpdateRoute(r1); err != nil {
 		t.Fatalf("UpdateRoute: %v", err)
 	}
 	all, err := d.ListAllRoutes()
-	if err != nil || len(all) != 1 || all[0].TargetPort != 4000 || all[0].ProjectSlug != "api" {
+	if err != nil || len(all) != 1 || all[0].TargetPort != 4000 || all[0].ProjectSlug != "api" || all[0].CFRecordID != "rec456" || all[0].CFProxied {
 		t.Fatalf("ListAllRoutes: %+v err=%v", all, err)
+	}
+
+	if err := d.DeleteBaseDomain(bd.ID); err != nil {
+		t.Fatalf("DeleteBaseDomain: %v", err)
 	}
 
 	// Deleting project cascades to routes

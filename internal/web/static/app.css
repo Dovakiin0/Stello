@@ -800,11 +800,28 @@ input:disabled { opacity: 0.55; }
 
 .route-add-form {
   display: grid;
-  grid-template-columns: 1.4fr 1fr 180px auto auto;
+  grid-template-columns: 1.5fr 1fr 170px auto auto;
   gap: 10px;
   align-items: center;
 }
-@media (max-width: 900px) { .route-add-form { grid-template-columns: 1fr; } }
+@media (max-width: 960px) { .route-add-form { grid-template-columns: 1fr; } }
+
+.zone-add-form {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr auto;
+  gap: 10px;
+  align-items: center;
+}
+@media (max-width: 720px) { .zone-add-form { grid-template-columns: 1fr; } }
+
+.subdomain-combo {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.subdomain-combo input { min-width: 0; flex: 1; }
+.subdomain-combo select { min-width: 140px; flex: 1.1; }
+.subdomain-dot { color: var(--muted); font-family: var(--font-mono); font-weight: 600; }
 
 .details-box {
   border: 1px solid var(--border);
