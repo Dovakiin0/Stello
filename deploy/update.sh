@@ -4,6 +4,7 @@ set -euo pipefail
 REPO="${STELLO_REPO:-Dovakiin0/Stello}"
 TARGET_VERSION="${STELLO_VERSION:-latest}"
 FORCE=false
+ALLOW_UNVERIFIED=false
 BIN_PATH="/usr/local/bin/stello"
 
 while [[ $# -gt 0 ]]; do
@@ -17,8 +18,12 @@ while [[ $# -gt 0 ]]; do
       FORCE=true
       shift
       ;;
+    --allow-unverified)
+      ALLOW_UNVERIFIED=true
+      shift
+      ;;
     --help|-h)
-      echo "Usage: update.sh [--version <tag>] [--force]"
+      echo "Usage: update.sh [--version <tag>] [--force] [--allow-unverified]"
       exit 0
       ;;
     *)
@@ -87,9 +92,16 @@ echo "Downloading ${ASSET} (${RESOLVED_TAG})..."
 curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
 
 if curl -fsSL "${BASE_URL}/checksums.txt" -o "${TMP_DIR}/checksums.txt"; then
+  if ! grep -q " ${ASSET}$" "${TMP_DIR}/checksums.txt"; then
+    echo "error: ${ASSET} not listed in checksums.txt" >&2
+    exit 1
+  fi
   (cd "$TMP_DIR" && grep " ${ASSET}$" checksums.txt | sha256sum -c -)
+elif [[ "$ALLOW_UNVERIFIED" == "true" ]]; then
+  echo "warning: checksums.txt not found; skipping checksum verification (--allow-unverified)." >&2
 else
-  echo "warning: checksums.txt not found; skipping checksum verification."
+  echo "error: could not download checksums.txt; aborting (pass --allow-unverified to bypass)." >&2
+  exit 1
 fi
 
 chmod 0755 "${TMP_DIR}/${ASSET}"

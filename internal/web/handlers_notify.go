@@ -39,12 +39,20 @@ func (s *Server) handleCreateNotification(w http.ResponseWriter, r *http.Request
 			s.redirectWithFlash(w, r, "/notifications", "err", "Discord webhook URL is required.")
 			return
 		}
+		if err := notify.ValidateDiscordWebhookURL(url); err != nil {
+			s.redirectWithFlash(w, r, "/notifications", "err", err.Error())
+			return
+		}
 		cfgBytes, _ = json.Marshal(notify.DiscordConfig{WebhookURL: url})
 	case "telegram":
 		token := strings.TrimSpace(r.FormValue("telegram_bot_token"))
 		chatID := strings.TrimSpace(r.FormValue("telegram_chat_id"))
 		if token == "" || chatID == "" {
 			s.redirectWithFlash(w, r, "/notifications", "err", "Telegram bot token and chat ID are required.")
+			return
+		}
+		if err := notify.ValidateTelegramToken(token); err != nil {
+			s.redirectWithFlash(w, r, "/notifications", "err", err.Error())
 			return
 		}
 		cfgBytes, _ = json.Marshal(notify.TelegramConfig{BotToken: token, ChatID: chatID})
@@ -62,8 +70,8 @@ func (s *Server) handleCreateNotification(w http.ResponseWriter, r *http.Request
 			To:       strings.TrimSpace(r.FormValue("smtp_to")),
 			TLS:      r.FormValue("smtp_tls") == "on",
 		}
-		if cfg.Host == "" || cfg.From == "" || cfg.To == "" {
-			s.redirectWithFlash(w, r, "/notifications", "err", "SMTP host, from, and to are required.")
+		if cfg.Host == "" || cfg.From == "" || cfg.To == "" || strings.ContainsAny(cfg.Host+cfg.From+cfg.To, "\r\n") {
+			s.redirectWithFlash(w, r, "/notifications", "err", "Valid SMTP host, from, and to are required.")
 			return
 		}
 		cfgBytes, _ = json.Marshal(cfg)

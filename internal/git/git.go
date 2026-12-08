@@ -13,22 +13,54 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
+
+var urlCredsRe = regexp.MustCompile(`(?i)(https?://)([^/\s@]+)@`)
 
 type Auth struct {
 	Type   string // none | token | ssh
 	Secret string // PAT or private key
 }
 
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
+}
+
+func sanitizedGitEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		if strings.HasPrefix(k, "STELLO_") || strings.HasPrefix(k, "GIT_") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env, "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1")
+}
+
+func scrubGitOutput(s string) string {
+	return urlCredsRe.ReplaceAllString(s, "${1}***@")
+}
+
 func runGit(ctx context.Context, dir, repoURL string, auth Auth, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	fullArgs := append([]string{
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"-c", "core.symlinks=false",
+		"-c", "protocol.ext.allow=never",
+	}, args...)
+	cmd := exec.CommandContext(ctx, "git", fullArgs...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
 
-	env := append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	env := sanitizedGitEnv()
 	var cleanup func()
 
 	switch auth.Type {
@@ -71,7 +103,7 @@ func runGit(ctx context.Context, dir, repoURL string, auth Auth, args ...string)
 			cleanup = func() { _ = os.Remove(keyPath) }
 			env = append(env, fmt.Sprintf(
 				"GIT_SSH_COMMAND=ssh -i %s -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o BatchMode=yes",
-				keyPath,
+				shellQuote(keyPath),
 			))
 		}
 	}
@@ -84,11 +116,15 @@ func runGit(ctx context.Context, dir, repoURL string, auth Auth, args ...string)
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(out.String())
+		msg := scrubGitOutput(strings.TrimSpace(out.String()))
 		if msg == "" {
-			msg = err.Error()
+			msg = scrubGitOutput(err.Error())
 		}
-		return "", fmt.Errorf("git %s: %s", args[0], msg)
+		subcmd := "cmd"
+		if len(args) > 0 {
+			subcmd = args[0]
+		}
+		return "", fmt.Errorf("git %s: %s", subcmd, msg)
 	}
 	return strings.TrimSpace(out.String()), nil
 }
@@ -100,6 +136,19 @@ func validateGitArg(label, val string) error {
 	}
 	if strings.HasPrefix(trimmed, "-") {
 		return fmt.Errorf("invalid %s: must not start with '-'", label)
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("invalid %s: contains control characters", label)
+		}
+	}
+	if label == "url" {
+		if idx := strings.Index(trimmed, "::"); idx >= 0 {
+			slash := strings.IndexByte(trimmed, '/')
+			if slash == -1 || idx < slash {
+				return fmt.Errorf("invalid url: remote helper transports are not allowed")
+			}
+		}
 	}
 	return nil
 }

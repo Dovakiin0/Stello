@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"path/filepath"
 	"regexp"
@@ -81,6 +82,7 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	routes, _ := s.db.ListRoutesByProject(id)
 	stopContainers := r.FormValue("stop_containers") == "on"
 	if stopContainers {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
@@ -91,6 +93,13 @@ func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
 		s.redirectWithFlash(w, r, "/", "err", "Delete failed: "+err.Error())
 		return
 	}
+	s.cleanupRoutesCFDNS(r.Context(), routes)
+	if s.ingress != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		_ = s.ingress.ApplyIfEnabled(ctx)
+		cancel()
+	}
+	log.Printf("audit: project %q (%d) deleted (stop_containers=%v) from %s", p.Slug, id, stopContainers, s.clientIP(r))
 	if stopContainers {
 		s.redirectWithFlash(w, r, "/", "ok", "Project deleted and containers stopped.")
 		return
@@ -137,6 +146,7 @@ func (s *Server) handleUpsertSecret(w http.ResponseWriter, r *http.Request) {
 
 	deployNow := r.FormValue("redeploy") == "on"
 	_ = s.reconciler.OnSecretsChanged(r.Context(), id, key+" updated", deployNow)
+	log.Printf("audit: secret %q upserted on project %d from %s", key, id, s.clientIP(r))
 	msg := fmt.Sprintf("Secret %s saved.", key)
 	if deployNow {
 		msg += " Redeploy queued."
@@ -177,6 +187,7 @@ func (s *Server) handleBulkSecrets(w http.ResponseWriter, r *http.Request) {
 
 	deployNow := r.FormValue("redeploy") == "on"
 	_ = s.reconciler.OnSecretsChanged(r.Context(), id, fmt.Sprintf("%d secrets imported", len(items)), deployNow)
+	log.Printf("audit: %d secret(s) bulk-imported on project %d from %s", len(items), id, s.clientIP(r))
 	s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "ok", fmt.Sprintf("Imported %d secrets.", len(items)))
 }
 
@@ -201,6 +212,7 @@ func (s *Server) handleDeleteSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = s.reconciler.OnSecretsChanged(r.Context(), id, sec.Key+" deleted", false)
+	log.Printf("audit: secret %q deleted on project %d from %s", sec.Key, id, s.clientIP(r))
 	s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "ok", fmt.Sprintf("Secret %s deleted.", sec.Key))
 }
 
@@ -306,6 +318,7 @@ func (s *Server) handleSecretsJSONSave(w http.ResponseWriter, r *http.Request) {
 
 	deployNow := r.FormValue("redeploy") == "on"
 	_ = s.reconciler.OnSecretsChanged(r.Context(), id, fmt.Sprintf("JSON updated (%d keys)", len(items)), deployNow)
+	log.Printf("audit: %d secret(s) replaced via JSON on project %d from %s", len(items), id, s.clientIP(r))
 	msg := fmt.Sprintf("Saved %d secret(s) from JSON.", len(items))
 	if deployNow {
 		msg += " Redeploy queued."

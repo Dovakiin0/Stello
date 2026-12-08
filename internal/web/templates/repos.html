@@ -46,9 +46,9 @@
         <code class="copy-code">{{.Repo.WebhookURL}}</code>
         <button type="button" class="btn btn-xs btn-ghost" onclick="copyText('{{.Repo.WebhookURL}}', this)">Copy</button>
         <span class="meta-k" style="margin-left:8px;">Secret</span>
-        <code class="copy-code" id="wh-secret-val" data-secret="{{.Repo.WebhookSecret}}">••••••••••••</code>
+        <code class="copy-code" id="wh-secret-val">••••••••••••</code>
         <button type="button" class="btn btn-xs btn-ghost" onclick="toggleWebhookSecret(this)">Reveal</button>
-        <button type="button" class="btn btn-xs btn-ghost" onclick="copyText('{{.Repo.WebhookSecret}}', this)">Copy</button>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="copyWebhookSecret(this)">Copy</button>
       </div>
       {{end}}
     </div>

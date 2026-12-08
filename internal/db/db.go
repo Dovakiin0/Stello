@@ -17,6 +17,7 @@ func Open(dataDir string) (*DB, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, err
 	}
+	_ = os.Chmod(dataDir, 0o700)
 	dbPath := filepath.Join(dataDir, "stello.db")
 	conn, err := sql.Open("sqlite", dbPath)
 	if err != nil {

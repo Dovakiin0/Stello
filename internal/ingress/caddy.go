@@ -3,6 +3,7 @@ package ingress
 import (
 	"context"
 	"fmt"
+	"net/mail"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,7 +20,7 @@ const (
 	ContainerName       = "stello-caddy"
 	CaddyImage          = "caddy:2-alpine"
 	SocketFilename      = "stello.sock"
-	containerSocketPath = "/etc/caddy/stello.sock"
+	containerSocketPath = "/run/stello/stello.sock"
 )
 
 var domainLabelRe = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -43,8 +44,20 @@ func (m *Manager) CaddyDir() string {
 	return filepath.Join(m.dataDir, "caddy")
 }
 
+func (m *Manager) ConfDir() string {
+	return filepath.Join(m.CaddyDir(), "conf")
+}
+
+func (m *Manager) RunDir() string {
+	return filepath.Join(m.CaddyDir(), "run")
+}
+
+func (m *Manager) WWWDir() string {
+	return filepath.Join(m.CaddyDir(), "www")
+}
+
 func (m *Manager) SocketPath() string {
-	return filepath.Join(m.CaddyDir(), SocketFilename)
+	return filepath.Join(m.RunDir(), SocketFilename)
 }
 
 // ServiceAlias returns a deterministic DNS hostname on stello_ingress for a Compose service.
@@ -102,6 +115,22 @@ func ValidateDomain(domain string) error {
 		if !domainLabelRe.MatchString(part) {
 			return fmt.Errorf("invalid DNS label %q in domain %q", part, domain)
 		}
+	}
+	return nil
+}
+
+// ValidateACMEEmail checks that an optional ACME email cannot inject Caddyfile directives.
+func ValidateACMEEmail(email string) error {
+	e := strings.TrimSpace(email)
+	if e == "" {
+		return nil
+	}
+	if strings.ContainsAny(e, " \t\r\n{}#;\"'`") {
+		return fmt.Errorf("ACME email contains invalid characters")
+	}
+	addr, err := mail.ParseAddress(e)
+	if err != nil || addr.Address != e || !strings.Contains(addr.Address, "@") {
+		return fmt.Errorf("invalid ACME email %q", email)
 	}
 	return nil
 }
@@ -164,7 +193,7 @@ func RenderCaddyfile(cfg *db.IngressConfig, routes []db.Route) string {
 
 func buildGlobalLines(cfg *db.IngressConfig) []string {
 	var lines []string
-	if email := strings.TrimSpace(cfg.ACMEEmail); email != "" {
+	if email := strings.TrimSpace(cfg.ACMEEmail); email != "" && ValidateACMEEmail(email) == nil {
 		lines = append(lines, "email "+email)
 	}
 	lines = append(lines, nonEmptyLines(cfg.CustomGlobal)...)
@@ -212,9 +241,12 @@ func (m *Manager) Apply(ctx context.Context) error {
 	}
 
 	caddyDir := m.CaddyDir()
+	confSub := m.ConfDir()
+	runSub := m.RunDir()
+	wwwSub := m.WWWDir()
 	dataSub := filepath.Join(caddyDir, "data")
 	cfgSub := filepath.Join(caddyDir, "config")
-	for _, dir := range []string{caddyDir, dataSub, cfgSub} {
+	for _, dir := range []string{caddyDir, confSub, runSub, wwwSub, dataSub, cfgSub} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return fmt.Errorf("create caddy dir %s: %w", dir, err)
 		}
@@ -226,8 +258,8 @@ func (m *Manager) Apply(ctx context.Context) error {
 	}
 
 	rendered := RenderCaddyfile(cfg, routes)
-	tmpPath := filepath.Join(caddyDir, "Caddyfile.tmp")
-	finalPath := filepath.Join(caddyDir, "Caddyfile")
+	tmpPath := filepath.Join(confSub, "Caddyfile.tmp")
+	finalPath := filepath.Join(confSub, "Caddyfile")
 	if err := os.WriteFile(tmpPath, []byte(rendered), 0o644); err != nil {
 		return fmt.Errorf("write Caddyfile: %w", err)
 	}
@@ -235,14 +267,16 @@ func (m *Manager) Apply(ctx context.Context) error {
 	defer func() { _ = os.Remove(tmpPath) }()
 
 	running := m.isRunning(ctx)
+	isolatedMounts := running && m.hasMount(ctx, "/run/stello")
 	var valOut []byte
 	var valErr error
-	if running {
+	if isolatedMounts {
 		valOut, valErr = exec.CommandContext(ctx, "docker", "exec", ContainerName,
 			"caddy", "validate", "--adapter", "caddyfile", "--config", "/etc/caddy/Caddyfile.tmp").CombinedOutput()
 	} else {
 		valOut, valErr = exec.CommandContext(ctx, "docker", "run", "--rm",
-			"-v", caddyDir+":/etc/caddy",
+			"-v", confSub+":/etc/caddy:ro",
+			"-v", wwwSub+":/srv/www:ro",
 			CaddyImage, "caddy", "validate", "--adapter", "caddyfile", "--config", "/etc/caddy/Caddyfile.tmp").CombinedOutput()
 	}
 	if valErr != nil {
@@ -258,7 +292,7 @@ func (m *Manager) Apply(ctx context.Context) error {
 	}
 	_ = os.Chmod(finalPath, 0o644)
 
-	if running {
+	if isolatedMounts {
 		out, err := exec.CommandContext(ctx, "docker", "exec", ContainerName,
 			"caddy", "reload", "--adapter", "caddyfile", "--config", "/etc/caddy/Caddyfile").CombinedOutput()
 		if err != nil {
@@ -271,7 +305,7 @@ func (m *Manager) Apply(ctx context.Context) error {
 		return nil
 	}
 
-	// Remove any stopped stale container before starting fresh.
+	// Remove any stopped stale container or pre-isolation container before starting fresh.
 	_ = exec.CommandContext(ctx, "docker", "rm", "-f", ContainerName).Run()
 	runArgs := []string{
 		"run", "-d",
@@ -282,7 +316,9 @@ func (m *Manager) Apply(ctx context.Context) error {
 		"-p", "80:80",
 		"-p", "443:443",
 		"-p", "443:443/udp",
-		"-v", caddyDir + ":/etc/caddy",
+		"-v", confSub + ":/etc/caddy:ro",
+		"-v", runSub + ":/run/stello",
+		"-v", wwwSub + ":/srv/www:ro",
 		"-v", dataSub + ":/data",
 		"-v", cfgSub + ":/config",
 		"--label", "stello.managed=true",
@@ -326,6 +362,19 @@ func (m *Manager) stopLocked(ctx context.Context) error {
 func (m *Manager) isRunning(ctx context.Context) bool {
 	out, err := exec.CommandContext(ctx, "docker", "inspect", "--format", "{{.State.Running}}", ContainerName).Output()
 	return err == nil && strings.TrimSpace(string(out)) == "true"
+}
+
+func (m *Manager) hasMount(ctx context.Context, dst string) bool {
+	out, err := exec.CommandContext(ctx, "docker", "inspect", "--format", "{{range .Mounts}}{{.Destination}}\n{{end}}", ContainerName).Output()
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.TrimSpace(line) == dst {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Manager) Status(ctx context.Context) Status {

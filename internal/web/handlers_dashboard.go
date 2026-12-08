@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -312,6 +313,13 @@ func (s *Server) handleServiceLogs(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
+	}
+	if secrets, serr := s.reconciler.DecryptProjectSecrets(p.ID); serr == nil && len(secrets) > 0 {
+		var scrubbed bytes.Buffer
+		scrubber := compose.NewSecretScrubber(&scrubbed, secrets)
+		_, _ = scrubber.Write([]byte(logs))
+		_ = scrubber.Flush()
+		logs = scrubbed.String()
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"logs": logs})
 }

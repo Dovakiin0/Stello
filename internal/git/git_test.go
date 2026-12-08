@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -137,11 +138,28 @@ func TestRelativeRepoDirListAndHash(t *testing.T) {
 
 func TestValidateGitArgsAndSymlinkSafePath(t *testing.T) {
 	ctx := context.Background()
-	if _, err := LSRemote(ctx, "--upload-pack=touch /tmp/pwn", "main", Auth{Type: "none"}); err == nil {
-		t.Fatalf("expected error for leading '-' url")
+	for _, badURL := range []string{
+		"--upload-pack=touch /tmp/pwn",
+		"ext::sh -c touch% /tmp/pwn",
+		"fd::17/foo",
+		"https://example.com/repo.git\n--upload-pack=x",
+	} {
+		if _, err := LSRemote(ctx, badURL, "main", Auth{Type: "none"}); err == nil {
+			t.Fatalf("expected error for dangerous url %q", badURL)
+		}
 	}
 	if _, _, err := SyncRepo(ctx, t.TempDir(), "https://example.com/repo.git", "--branch", Auth{Type: "none"}); err == nil {
 		t.Fatalf("expected error for leading '-' branch")
+	}
+
+	if got := scrubGitOutput("fatal: could not read from https://user:supersecret@github.com/org/repo.git"); strings.Contains(got, "supersecret") {
+		t.Fatalf("expected credentials scrubbed, got %q", got)
+	}
+	t.Setenv("STELLO_MASTER_KEY", "should-not-leak")
+	for _, kv := range sanitizedGitEnv() {
+		if strings.HasPrefix(kv, "STELLO_") {
+			t.Fatalf("expected STELLO_* stripped from git env, got %q", kv)
+		}
 	}
 
 	tmp := t.TempDir()

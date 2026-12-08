@@ -69,7 +69,7 @@ func TestRenderCaddyfile(t *testing.T) {
 		"email ops@example.com",
 		"protocols h1 h2",
 		"ops.example.com {",
-		"reverse_proxy unix//etc/caddy/stello.sock",
+		"reverse_proxy unix//run/stello/stello.sock",
 		"api.example.com {",
 		"reverse_proxy stello-demo-be-be:3000",
 		"encode zstd gzip",
@@ -82,5 +82,32 @@ func TestRenderCaddyfile(t *testing.T) {
 	}
 	if strings.Contains(got, "respond \"Stello ingress active") {
 		t.Fatalf("unexpected placeholder block when routes are present:\n%s", got)
+	}
+}
+
+func TestValidateACMEEmailAndPaths(t *testing.T) {
+	if err := ValidateACMEEmail(""); err != nil {
+		t.Fatalf("expected empty email allowed, got %v", err)
+	}
+	if err := ValidateACMEEmail("ops@example.com"); err != nil {
+		t.Fatalf("expected valid email allowed, got %v", err)
+	}
+	bad := []string{
+		"ops@example.com\nadmin off",
+		"ops@example.com { respond 200 }",
+		"\"Ops\" <ops@example.com>",
+		"not-an-email",
+	}
+	for _, e := range bad {
+		if err := ValidateACMEEmail(e); err == nil {
+			t.Errorf("expected ACME email %q to be rejected", e)
+		}
+	}
+	m := New("/var/lib/stello", nil)
+	if m.ConfDir() != "/var/lib/stello/caddy/conf" || m.RunDir() != "/var/lib/stello/caddy/run" || m.WWWDir() != "/var/lib/stello/caddy/www" {
+		t.Fatalf("unexpected caddy dirs: conf=%s run=%s www=%s", m.ConfDir(), m.RunDir(), m.WWWDir())
+	}
+	if m.SocketPath() != "/var/lib/stello/caddy/run/stello.sock" {
+		t.Fatalf("unexpected socket path: %s", m.SocketPath())
 	}
 }

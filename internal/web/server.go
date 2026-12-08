@@ -44,6 +44,9 @@ type Server struct {
 	webhookLimiter *rateLimiter
 	webhookReplays *replayCache
 	authSem        chan struct{}
+	setupMu        sync.Mutex
+	setupToken     string
+	setupTokenPath string
 	relMu          sync.Mutex
 	relCache       releaseCheck
 	relFetching    bool
@@ -150,6 +153,9 @@ func NewServer(cfg config.Config, d *db.DB, v *crypto.Vault, rec *reconciler.Rec
 		authSem:        make(chan struct{}, 4),
 		releaseAPIURL:  githubReleaseAPI,
 	}
+	if err := s.initSetupToken(); err != nil {
+		return nil, fmt.Errorf("init setup token: %w", err)
+	}
 	s.routes()
 	return s, nil
 }
@@ -228,6 +234,7 @@ func (s *Server) routes() {
 	uiMux.HandleFunc("POST /domains/zones/{id}/delete", s.requireAuth(s.handleDeleteBaseDomain))
 
 	uiMux.HandleFunc("GET /repo", s.requireAuth(s.handleRepoPage))
+	uiMux.HandleFunc("GET /api/repo/webhook-secret", s.requireAuth(s.handleRepoWebhookSecret))
 	uiMux.HandleFunc("POST /repo", s.requireAuth(s.handleSaveRepo))
 	uiMux.HandleFunc("POST /repo/sync-mode", s.requireAuth(s.handleRepoSyncMode))
 	uiMux.HandleFunc("POST /repo/sync", s.requireAuth(s.handleSyncRepo))
@@ -254,8 +261,8 @@ func (s *Server) routes() {
 	// Webhooks sit outside CrossOriginProtection because external Git hosts POST without browser Origin/Sec-Fetch-Site.
 	rootMux.HandleFunc("POST /webhooks/git", s.handleGitWebhook)
 	rootMux.HandleFunc("POST /webhooks/git/{id}", s.handleGitWebhook)
-	rootMux.Handle("/", csrf.Handler(uiMux))
-	s.handler = securityHeaders(rootMux)
+	rootMux.Handle("/", limitBody(2<<20, csrf.Handler(uiMux)))
+	s.handler = s.securityHeaders(rootMux)
 }
 
 func (s *Server) withShellData(r *http.Request, nav, title string, extra map[string]any) map[string]any {
@@ -385,6 +392,7 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			http.Redirect(w, r, "/login", http.StatusSeeOther)
 			return
 		}
+		w.Header().Set("Cache-Control", "no-store")
 		next(w, r)
 	}
 }

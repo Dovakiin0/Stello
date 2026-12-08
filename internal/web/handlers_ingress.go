@@ -141,10 +141,16 @@ func (s *Server) handleSaveIngress(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	acmeEmail := strings.TrimSpace(r.FormValue("acme_email"))
+	if err := ingress.ValidateACMEEmail(acmeEmail); err != nil {
+		s.redirectWithFlash(w, r, "/settings#ingress", "err", err.Error())
+		return
+	}
+
 	next := &db.IngressConfig{
 		Enabled:         r.FormValue("enabled") == "on",
 		DashboardDomain: dashDomain,
-		ACMEEmail:       strings.TrimSpace(r.FormValue("acme_email")),
+		ACMEEmail:       acmeEmail,
 		CustomGlobal:    r.FormValue("custom_global"),
 		CustomRaw:       r.FormValue("custom_raw"),
 	}
@@ -421,6 +427,25 @@ func (s *Server) handleUpdateRoute(w http.ResponseWriter, r *http.Request) {
 	s.redirectWithFlash(w, r, redirectURL, "ok", fmt.Sprintf("Updated domain %s.", domain))
 }
 
+func (s *Server) cleanupRoutesCFDNS(ctx context.Context, routes []db.Route) {
+	for _, rt := range routes {
+		if rt.CFRecordID == "" || rt.BaseDomainID <= 0 {
+			continue
+		}
+		bd, berr := s.db.GetBaseDomain(rt.BaseDomainID)
+		if berr != nil || bd.Provider != "cloudflare" {
+			continue
+		}
+		tok, terr := s.vault.Decrypt(bd.CFAPITokenEnc)
+		if terr != nil || tok == "" {
+			continue
+		}
+		cfCtx, cfCancel := context.WithTimeout(ctx, 10*time.Second)
+		_ = ingress.DeleteRecord(cfCtx, tok, rt.CFZoneID, rt.CFRecordID)
+		cfCancel()
+	}
+}
+
 func (s *Server) handleDeleteRoute(w http.ResponseWriter, r *http.Request) {
 	projID, err := parseID(r, "id")
 	if err != nil {
@@ -442,15 +467,7 @@ func (s *Server) handleDeleteRoute(w http.ResponseWriter, r *http.Request) {
 		s.redirectWithFlash(w, r, redirectURL, "err", err.Error())
 		return
 	}
-	if rt.CFRecordID != "" && rt.BaseDomainID > 0 {
-		if bd, berr := s.db.GetBaseDomain(rt.BaseDomainID); berr == nil && bd.Provider == "cloudflare" {
-			if tok, terr := s.vault.Decrypt(bd.CFAPITokenEnc); terr == nil && tok != "" {
-				cfCtx, cfCancel := context.WithTimeout(r.Context(), 10*time.Second)
-				_ = ingress.DeleteRecord(cfCtx, tok, rt.CFZoneID, rt.CFRecordID)
-				cfCancel()
-			}
-		}
-	}
+	s.cleanupRoutesCFDNS(r.Context(), []db.Route{*rt})
 	if s.ingress != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()

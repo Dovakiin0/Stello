@@ -68,18 +68,20 @@ func main() {
 		Addr:              cfg.Addr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	sockPath := ingMgr.SocketPath()
 	var unixSrv *http.Server
-	if err := os.MkdirAll(ingMgr.CaddyDir(), 0o755); err == nil {
-		_ = os.Chmod(ingMgr.CaddyDir(), 0o755)
+	if err := os.MkdirAll(ingMgr.RunDir(), 0o755); err == nil {
+		_ = os.Chmod(ingMgr.RunDir(), 0o755)
 		_ = os.Remove(sockPath)
 		if ul, uerr := net.Listen("unix", sockPath); uerr == nil {
 			_ = os.Chmod(sockPath, 0o660)
 			unixSrv = &http.Server{
 				Handler:           srv.Handler(),
 				ReadHeaderTimeout: 10 * time.Second,
+				IdleTimeout:       60 * time.Second,
 			}
 			go func() {
 				if err := unixSrv.Serve(ul); err != nil && !errors.Is(err, http.ErrServerClosed) {

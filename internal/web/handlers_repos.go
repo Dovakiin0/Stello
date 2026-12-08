@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"os"
@@ -24,8 +25,7 @@ import (
 
 type repoView struct {
 	db.Repository
-	WebhookURL    string
-	WebhookSecret string
+	WebhookURL string
 }
 
 func (s *Server) handleRepoPage(w http.ResponseWriter, r *http.Request) {
@@ -37,17 +37,30 @@ func (s *Server) handleRepoPage(w http.ResponseWriter, r *http.Request) {
 
 	var view *repoView
 	if repo != nil {
-		whSec, _ := s.vault.Decrypt(repo.WebhookSecretEnc)
 		view = &repoView{
-			Repository:    *repo,
-			WebhookURL:    s.webhookBaseURL(r) + "/webhooks/git",
-			WebhookSecret: whSec,
+			Repository: *repo,
+			WebhookURL: s.webhookBaseURL(r) + "/webhooks/git",
 		}
 	}
 
 	s.render(w, r, "repos.html", s.withShellData(r, "repo", "Infra repository — Stello", map[string]any{
 		"Repo": view,
 	}))
+}
+
+func (s *Server) handleRepoWebhookSecret(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	repo, err := s.db.GetPrimaryRepository()
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no repository configured"})
+		return
+	}
+	whSec, err := s.vault.Decrypt(repo.WebhookSecretEnc)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "decrypt failed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"secret": whSec})
 }
 
 func randomHex(nBytes int) string {
@@ -219,11 +232,19 @@ func (s *Server) handleDeleteRepo(w http.ResponseWriter, r *http.Request) {
 		s.redirectWithFlash(w, r, "/repo", "err", "No repository configured.")
 		return
 	}
+	routes, _ := s.db.ListAllRoutes()
 	if err := s.db.DeleteAllRepositories(); err != nil {
 		s.redirectWithFlash(w, r, "/repo", "err", "Failed to disconnect repository.")
 		return
 	}
+	s.cleanupRoutesCFDNS(r.Context(), routes)
+	if s.ingress != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		_ = s.ingress.ApplyIfEnabled(ctx)
+		cancel()
+	}
 	_ = os.RemoveAll(filepath.Dir(s.reconciler.RepoDir(repo.ID)))
+	log.Printf("audit: infra repository %q disconnected from %s", repo.Name, s.clientIP(r))
 	s.redirectWithFlash(w, r, "/repo", "ok", "Infra repository disconnected.")
 }
 

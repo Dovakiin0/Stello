@@ -69,17 +69,21 @@ func cookieByName(res *http.Response, name string) *http.Cookie {
 func TestSecurityHeadersAndAtomicSetup(t *testing.T) {
 	srv, database, _ := newTestServer(t)
 
-	// Verify security headers on GET /setup
+	// Verify security headers on GET /setup (including HSTS over trusted HTTPS proxy)
 	req := httptest.NewRequest(http.MethodGet, "/setup", nil)
+	req.RemoteAddr = "127.0.0.1:12345"
+	req.Header.Set("X-Forwarded-Proto", "https")
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /setup status = %d", rec.Code)
 	}
 	for hdr, want := range map[string]string{
-		"X-Frame-Options":        "DENY",
-		"X-Content-Type-Options": "nosniff",
-		"Referrer-Policy":        "same-origin",
+		"X-Frame-Options":           "DENY",
+		"X-Content-Type-Options":    "nosniff",
+		"Referrer-Policy":           "same-origin",
+		"Strict-Transport-Security": "max-age=31536000",
+		"Cache-Control":             "no-store",
 	} {
 		if got := rec.Header().Get(hdr); got != want {
 			t.Fatalf("header %s = %q, want %q", hdr, got, want)
@@ -89,7 +93,30 @@ func TestSecurityHeadersAndAtomicSetup(t *testing.T) {
 		t.Fatalf("CSP missing frame-ancestors 'none': %q", csp)
 	}
 
-	// Concurrent /setup must only create 1 admin
+	// Setup without or with invalid setup_token must be rejected
+	badSetup := url.Values{
+		"setup_token":      {"wrong-token"},
+		"username":         {"attacker"},
+		"password":         {"supersecret123"},
+		"confirm_password": {"supersecret123"},
+	}
+	rBadSetup := formRequest(http.MethodPost, "/setup", badSetup)
+	wBadSetup := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(wBadSetup, rBadSetup)
+	if n, _ := database.UserCount(); n != 0 {
+		t.Fatalf("expected 0 users after bad setup token, got %d", n)
+	}
+
+	validTok := srv.setupToken
+	if validTok == "" {
+		t.Fatal("expected generated first-boot setupToken")
+	}
+	info, err := os.Stat(srv.setupTokenPath)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("setup.token mode = %v err=%v, want 0600", info, err)
+	}
+
+	// Concurrent /setup with valid token must only create 1 admin
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		i := i
@@ -97,6 +124,7 @@ func TestSecurityHeadersAndAtomicSetup(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			form := url.Values{
+				"setup_token":      {validTok},
 				"username":         {fmt.Sprintf("admin%d", i)},
 				"password":         {"supersecret123"},
 				"confirm_password": {"supersecret123"},
@@ -111,6 +139,9 @@ func TestSecurityHeadersAndAtomicSetup(t *testing.T) {
 	n, err := database.UserCount()
 	if err != nil || n != 1 {
 		t.Fatalf("expected exactly 1 user after concurrent setup, got %d err=%v", n, err)
+	}
+	if _, err := os.Stat(srv.setupTokenPath); !os.IsNotExist(err) {
+		t.Fatalf("expected setup.token to be deleted after initial setup, err=%v", err)
 	}
 
 	// Subsequent /setup redirects to /login
@@ -366,12 +397,32 @@ func TestWebhookFailClosedReplayAndSecretCacheControl(t *testing.T) {
 		t.Fatalf("secrets json status=%d Cache-Control=%q", wJSON.Code, wJSON.Header().Get("Cache-Control"))
 	}
 
-	// Unix socket proxy requests ("@") are trusted for HTTPS/client IP detection.
+	// /repo HTML must not embed plaintext webhook secret; dedicated API reveals it with no-store
+	rRepo := httptest.NewRequest(http.MethodGet, "/repo", nil)
+	rRepo.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "tok-test"})
+	wRepo := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(wRepo, rRepo)
+	if wRepo.Code != http.StatusOK || wRepo.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("GET /repo status=%d Cache-Control=%q", wRepo.Code, wRepo.Header().Get("Cache-Control"))
+	}
+	if strings.Contains(wRepo.Body.String(), whSecret) {
+		t.Fatalf("GET /repo HTML must not contain plaintext webhook secret")
+	}
+
+	rWH := httptest.NewRequest(http.MethodGet, "/api/repo/webhook-secret", nil)
+	rWH.AddCookie(&http.Cookie{Name: sessionCookieName, Value: "tok-test"})
+	wWH := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(wWH, rWH)
+	if wWH.Code != http.StatusOK || wWH.Header().Get("Cache-Control") != "no-store" || !strings.Contains(wWH.Body.String(), whSecret) {
+		t.Fatalf("webhook-secret api status=%d cc=%q body=%s", wWH.Code, wWH.Header().Get("Cache-Control"), wWH.Body.String())
+	}
+
+	// Unix socket proxy requests ("@") are trusted for HTTPS/client IP detection (rightmost XFF wins).
 	unixReq := httptest.NewRequest(http.MethodGet, "/", nil)
 	unixReq.RemoteAddr = "@"
 	unixReq.Header.Set("X-Forwarded-Proto", "https")
-	unixReq.Header.Set("X-Forwarded-For", "203.0.113.42")
+	unixReq.Header.Set("X-Forwarded-For", "198.51.100.99, 203.0.113.42")
 	if !srv.isHTTPS(unixReq) || srv.clientIP(unixReq) != "203.0.113.42" {
-		t.Fatalf("expected Unix socket proxy headers to be trusted, https=%v ip=%s", srv.isHTTPS(unixReq), srv.clientIP(unixReq))
+		t.Fatalf("expected Unix socket proxy headers to be trusted with rightmost XFF, https=%v ip=%s", srv.isHTTPS(unixReq), srv.clientIP(unixReq))
 	}
 }

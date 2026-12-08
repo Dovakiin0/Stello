@@ -47,7 +47,18 @@ function prefillSecretKey(name) {
   if (v) v.focus();
 }
 
-function toggleWebhookSecret(btn) {
+let cachedWebhookSecret = null;
+
+async function fetchWebhookSecret() {
+  if (cachedWebhookSecret !== null) return cachedWebhookSecret;
+  const res = await fetch("/api/repo/webhook-secret");
+  if (!res.ok) throw new Error("Failed to load webhook secret");
+  const data = await res.json();
+  cachedWebhookSecret = data.secret || "";
+  return cachedWebhookSecret;
+}
+
+async function toggleWebhookSecret(btn) {
   const el = document.getElementById("wh-secret-val");
   if (!el) return;
   if (btn.dataset.revealed === "1") {
@@ -55,9 +66,22 @@ function toggleWebhookSecret(btn) {
     btn.textContent = "Reveal";
     btn.dataset.revealed = "0";
   } else {
-    el.textContent = el.dataset.secret || "";
-    btn.textContent = "Hide";
-    btn.dataset.revealed = "1";
+    try {
+      el.textContent = await fetchWebhookSecret();
+      btn.textContent = "Hide";
+      btn.dataset.revealed = "1";
+    } catch (_) {
+      btn.textContent = "Error";
+    }
+  }
+}
+
+async function copyWebhookSecret(btn) {
+  try {
+    const sec = await fetchWebhookSecret();
+    copyText(sec, btn);
+  } catch (_) {
+    btn.textContent = "Error";
   }
 }
 

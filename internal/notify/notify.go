@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -12,6 +13,8 @@ import (
 	"net"
 	"net/http"
 	"net/smtp"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -50,10 +53,53 @@ type EmailConfig struct {
 }
 
 type Notifier struct {
-	db              *db.DB
-	vault           *crypto.Vault
-	httpClient      *http.Client
-	telegramBaseURL string
+	db                *db.DB
+	vault             *crypto.Vault
+	httpClient        *http.Client
+	telegramBaseURL   string
+	skipURLValidation bool
+}
+
+var (
+	telegramTokenRe = regexp.MustCompile(`^[0-9]{1,15}:[A-Za-z0-9_-]{3,128}$`)
+	discordHosts    = map[string]bool{
+		"discord.com":        true,
+		"discordapp.com":     true,
+		"ptb.discord.com":    true,
+		"canary.discord.com": true,
+	}
+)
+
+// ValidateDiscordWebhookURL enforces HTTPS and official Discord webhook hosts to block SSRF.
+func ValidateDiscordWebhookURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("invalid Discord webhook URL")
+	}
+	if !strings.EqualFold(u.Scheme, "https") || u.User != nil {
+		return fmt.Errorf("Discord webhook URL must use https:// without userinfo")
+	}
+	host := strings.ToLower(u.Hostname())
+	if !discordHosts[host] || (u.Port() != "" && u.Port() != "443") {
+		return fmt.Errorf("Discord webhook host must be discord.com or discordapp.com")
+	}
+	if !strings.HasPrefix(u.Path, "/api/webhooks/") {
+		return fmt.Errorf("Discord webhook URL must target /api/webhooks/")
+	}
+	return nil
+}
+
+// ValidateTelegramToken verifies bot_id:secret format and rejects URL/path separators.
+func ValidateTelegramToken(token string) error {
+	if !telegramTokenRe.MatchString(strings.TrimSpace(token)) {
+		return fmt.Errorf("invalid Telegram bot token format")
+	}
+	return nil
+}
+
+func sanitizeHeaderValue(s string) string {
+	r := strings.NewReplacer("\r", "", "\n", "")
+	return strings.TrimSpace(r.Replace(s))
 }
 
 func NewNotifier(d *db.DB, v *crypto.Vault) *Notifier {
@@ -133,6 +179,11 @@ func (n *Notifier) sendDiscord(ctx context.Context, cfg DiscordConfig, ev Event)
 	if strings.TrimSpace(cfg.WebhookURL) == "" {
 		return fmt.Errorf("discord webhook_url is required")
 	}
+	if !n.skipURLValidation {
+		if err := ValidateDiscordWebhookURL(cfg.WebhookURL); err != nil {
+			return err
+		}
+	}
 	title, color := eventTitleAndColor(ev.Type)
 	fields := []map[string]any{
 		{"name": "Project", "value": ev.ProjectName, "inline": true},
@@ -166,6 +217,9 @@ func (n *Notifier) sendTelegram(ctx context.Context, cfg TelegramConfig, ev Even
 	if strings.TrimSpace(cfg.BotToken) == "" || strings.TrimSpace(cfg.ChatID) == "" {
 		return fmt.Errorf("telegram bot_token and chat_id are required")
 	}
+	if err := ValidateTelegramToken(cfg.BotToken); err != nil {
+		return err
+	}
 	title, _ := eventTitleAndColor(ev.Type)
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "<b>%s</b>\n", html.EscapeString(title))
@@ -191,11 +245,12 @@ func (n *Notifier) sendTelegram(ctx context.Context, cfg TelegramConfig, ev Even
 }
 
 func sendEmail(cfg EmailConfig, ev Event) error {
-	if cfg.Host == "" || cfg.Port <= 0 || cfg.From == "" || cfg.To == "" {
+	from := sanitizeHeaderValue(cfg.From)
+	if strings.ContainsAny(cfg.Host, "\r\n") || cfg.Host == "" || cfg.Port <= 0 || from == "" || cfg.To == "" {
 		return fmt.Errorf("email host, port, from, and to are required")
 	}
 	title, _ := eventTitleAndColor(ev.Type)
-	subject := fmt.Sprintf("[Stello] %s — %s", title, ev.ProjectName)
+	subject := sanitizeHeaderValue(fmt.Sprintf("[Stello] %s — %s", title, ev.ProjectName))
 
 	var body strings.Builder
 	fmt.Fprintf(&body, "Status:  %s\n", title)
@@ -211,9 +266,18 @@ func sendEmail(cfg EmailConfig, ev Event) error {
 		fmt.Fprintf(&body, "\nLog tail:\n%s\n", truncate(ev.ErrorSnippet, 2000))
 	}
 
-	recipients := splitRecipients(cfg.To)
+	rawRecipients := splitRecipients(cfg.To)
+	recipients := make([]string, 0, len(rawRecipients))
+	for _, rcpt := range rawRecipients {
+		if cleaned := sanitizeHeaderValue(rcpt); cleaned != "" {
+			recipients = append(recipients, cleaned)
+		}
+	}
+	if len(recipients) == 0 {
+		return fmt.Errorf("at least one recipient email is required")
+	}
 	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\n\r\n%s",
-		cfg.From, strings.Join(recipients, ", "), subject, body.String())
+		from, strings.Join(recipients, ", "), subject, body.String())
 
 	addr := net.JoinHostPort(cfg.Host, fmt.Sprintf("%d", cfg.Port))
 	var auth smtp.Auth
@@ -222,7 +286,7 @@ func sendEmail(cfg EmailConfig, ev Event) error {
 	}
 
 	if cfg.TLS {
-		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", addr, &tls.Config{ServerName: cfg.Host})
+		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 10 * time.Second}, "tcp", addr, &tls.Config{ServerName: cfg.Host, MinVersion: tls.VersionTLS12})
 		if err != nil {
 			return err
 		}
@@ -237,7 +301,7 @@ func sendEmail(cfg EmailConfig, ev Event) error {
 				return err
 			}
 		}
-		if err := client.Mail(cfg.From); err != nil {
+		if err := client.Mail(from); err != nil {
 			return err
 		}
 		for _, r := range recipients {
@@ -256,21 +320,25 @@ func sendEmail(cfg EmailConfig, ev Event) error {
 		return w.Close()
 	}
 
-	return smtp.SendMail(addr, auth, cfg.From, recipients, []byte(msg))
+	return smtp.SendMail(addr, auth, from, recipients, []byte(msg))
 }
 
-func (n *Notifier) postJSON(ctx context.Context, url string, payload any) error {
+func (n *Notifier) postJSON(ctx context.Context, rawURL string, payload any) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawURL, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := n.httpClient.Do(req)
 	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			return fmt.Errorf("%s request failed: %w", ue.Op, ue.Err)
+		}
 		return err
 	}
 	defer resp.Body.Close()

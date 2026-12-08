@@ -8,6 +8,7 @@ LISTEN_PORT="${STELLO_PORT:-}"
 BIND_HOST="127.0.0.1"
 ADDR_EXPLICIT=false
 SKIP_DOCKER=false
+ALLOW_UNVERIFIED=false
 INGRESS_DOMAIN="${STELLO_DOMAIN:-}"
 LOCAL_BIN=""
 
@@ -42,13 +43,17 @@ while [[ $# -gt 0 ]]; do
       SKIP_DOCKER=true
       shift
       ;;
+    --allow-unverified)
+      ALLOW_UNVERIFIED=true
+      shift
+      ;;
     --version|-v)
       [[ $# -ge 2 ]] || { echo "Missing value for $1"; exit 1; }
       VERSION="$2"
       shift 2
       ;;
     --help|-h)
-      echo "Usage: install.sh [--port <1-65535>] [--addr <host:port>] [--expose] [--domain <fqdn>] [--skip-docker] [--version <tag>] [local-binary]"
+      echo "Usage: install.sh [--port <1-65535>] [--addr <host:port>] [--expose] [--domain <fqdn>] [--skip-docker] [--allow-unverified] [--version <tag>] [local-binary]"
       exit 0
       ;;
     -*)
@@ -74,6 +79,13 @@ fi
 
 if [[ -z "$LISTEN_ADDR" ]]; then
   LISTEN_ADDR="${BIND_HOST}:8080"
+fi
+
+if [[ -n "$INGRESS_DOMAIN" ]]; then
+  if ! [[ "$INGRESS_DOMAIN" =~ ^[A-Za-z0-9._:-]+$ ]]; then
+    echo "Invalid domain: $INGRESS_DOMAIN"
+    exit 1
+  fi
 fi
 
 if [[ $EUID -ne 0 ]]; then
@@ -165,9 +177,16 @@ else
   curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
 
   if curl -fsSL "${BASE_URL}/checksums.txt" -o "${TMP_DIR}/checksums.txt"; then
+    if ! grep -q " ${ASSET}$" "${TMP_DIR}/checksums.txt"; then
+      echo "error: ${ASSET} not listed in checksums.txt" >&2
+      exit 1
+    fi
     (cd "$TMP_DIR" && grep " ${ASSET}$" checksums.txt | sha256sum -c -)
+  elif [[ "$ALLOW_UNVERIFIED" == "true" ]]; then
+    echo "warning: checksums.txt not found; skipping checksum verification (--allow-unverified)." >&2
   else
-    echo "warning: checksums.txt not found; skipping checksum verification."
+    echo "error: could not download checksums.txt; aborting (pass --allow-unverified to bypass)." >&2
+    exit 1
   fi
 
   BIN_SRC="${TMP_DIR}/${ASSET}"
@@ -246,6 +265,8 @@ RestartSec=5s
 LimitNOFILE=65536
 UMask=0077
 NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
 
 [Install]
 WantedBy=multi-user.target
@@ -256,9 +277,17 @@ chmod 0644 /etc/systemd/system/stello.service
 systemctl daemon-reload
 systemctl enable --now stello
 
+for _ in 1 2 3 4 5 6; do
+  [[ -f /var/lib/stello/setup.token ]] && break
+  sleep 0.5
+done
+
 echo ""
 echo "Stello is installed and running ($(/usr/local/bin/stello --version 2>/dev/null || echo 'ready'))."
 echo "  Listening:   ${ACTIVE_ADDR}"
+if [[ -f /var/lib/stello/setup.token ]]; then
+  echo "  Setup token: $(tr -d '\r\n' </var/lib/stello/setup.token)"
+fi
 if [[ -n "$INGRESS_DOMAIN" ]]; then
   echo "  Dashboard:   https://${INGRESS_DOMAIN} (Caddy auto-HTTPS)"
   echo "  DNS check:   Ensure ${INGRESS_DOMAIN} A/AAAA record points to this server and ports 80/443 are open."
