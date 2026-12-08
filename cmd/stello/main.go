@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -14,6 +15,7 @@ import (
 	"stello/internal/config"
 	"stello/internal/crypto"
 	"stello/internal/db"
+	"stello/internal/ingress"
 	"stello/internal/notify"
 	"stello/internal/reconciler"
 	"stello/internal/web"
@@ -47,12 +49,15 @@ func main() {
 	defer database.Close()
 
 	notifier := notify.NewNotifier(database, vault)
+	ingMgr := ingress.New(cfg.DataDir, database)
 	rec := reconciler.New(cfg.DataDir, database, vault, notifier)
+	rec.SetIngress(ingMgr)
 
 	srv, err := web.NewServer(cfg, database, vault, rec, notifier)
 	if err != nil {
 		log.Fatalf("web server init: %v", err)
 	}
+	srv.SetIngress(ingMgr)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -64,6 +69,46 @@ func main() {
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+
+	sockPath := ingMgr.SocketPath()
+	var unixSrv *http.Server
+	if err := os.MkdirAll(ingMgr.CaddyDir(), 0o755); err == nil {
+		_ = os.Chmod(ingMgr.CaddyDir(), 0o755)
+		_ = os.Remove(sockPath)
+		if ul, uerr := net.Listen("unix", sockPath); uerr == nil {
+			_ = os.Chmod(sockPath, 0o660)
+			unixSrv = &http.Server{
+				Handler:           srv.Handler(),
+				ReadHeaderTimeout: 10 * time.Second,
+			}
+			go func() {
+				if err := unixSrv.Serve(ul); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					log.Printf("ingress unix socket: %v", err)
+				}
+			}()
+		} else {
+			log.Printf("warning: listen ingress socket %s: %v", sockPath, uerr)
+		}
+	}
+
+	go func() {
+		if cfg.IngressDomain != "" {
+			if ingCfg, err := database.GetIngressConfig(); err == nil && !ingCfg.Enabled && ingCfg.DashboardDomain == "" {
+				if derr := ingress.ValidateDomain(cfg.IngressDomain); derr == nil {
+					ingCfg.Enabled = true
+					ingCfg.DashboardDomain = cfg.IngressDomain
+					_ = database.SaveIngressConfig(ingCfg)
+				} else {
+					log.Printf("warning: ignoring invalid STELLO_INGRESS_DOMAIN %q: %v", cfg.IngressDomain, derr)
+				}
+			}
+		}
+		ingCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		defer cancel()
+		if err := ingMgr.ApplyIfEnabled(ingCtx); err != nil {
+			log.Printf("warning: ingress startup apply: %v", err)
+		}
+	}()
 
 	go func() {
 		log.Printf("stello listening on %s (data-dir=%s)", cfg.Addr, cfg.DataDir)
@@ -77,4 +122,8 @@ func main() {
 	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutCtx)
+	if unixSrv != nil {
+		_ = unixSrv.Shutdown(shutCtx)
+		_ = os.Remove(sockPath)
+	}
 }

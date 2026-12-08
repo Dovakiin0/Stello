@@ -121,4 +121,85 @@
     <p class="muted small" style="margin:0;">No private registries saved yet.</p>
   {{end}}
 </div>
+
+<div class="card stack" id="ingress" style="margin-top:20px;">
+  <div class="modal-head">
+    <div>
+      <div class="title-row">
+        <h2>Ingress (Caddy HTTPS)</h2>
+        {{if .Ingress.Enabled}}
+          <span class="pill pill-{{if eq .IngressStatus.State "running"}}healthy{{else}}failed{{end}}">{{.IngressStatus.State}}</span>
+        {{else}}
+          <span class="pill pill-neutral">disabled</span>
+        {{end}}
+      </div>
+      <p class="muted small">Optional built-in reverse proxy (<code>caddy:2-alpine</code>) on ports <code>80</code>/<code>443</code> with automatic Let's Encrypt HTTPS. Leave off if you manage Nginx/Traefik externally.</p>
+    </div>
+    <div class="actions">
+      <button type="button" class="btn btn-xs btn-secondary" onclick="viewIngressLogs()">Caddy logs</button>
+    </div>
+  </div>
+
+  <form method="post" action="/settings/ingress" class="stack">
+    <div class="actions" style="justify-content:space-between;">
+      <label class="vault-switch" for="ingress-enabled-toggle">
+        <input type="checkbox" id="ingress-enabled-toggle" name="enabled" {{if .Ingress.Enabled}}checked{{end}}>
+        <span class="vault-switch-track" aria-hidden="true"><span class="vault-switch-thumb"></span></span>
+        <span class="vault-switch-label">Enable built-in Caddy ingress ({{.AllRoutesCount}} domain route(s))</span>
+      </label>
+    </div>
+
+    <div class="grid-2">
+      <label class="field">
+        <span>Stello dashboard domain (optional HTTPS)</span>
+        <input type="text" name="dashboard_domain" value="{{.Ingress.DashboardDomain}}" placeholder="ops.example.com" class="mono">
+      </label>
+      <label class="field">
+        <span>ACME / Let's Encrypt email (optional)</span>
+        <input type="email" name="acme_email" value="{{.Ingress.ACMEEmail}}" placeholder="admin@example.com">
+      </label>
+    </div>
+
+    <details class="details-box" {{if or .Ingress.CustomGlobal .Ingress.CustomRaw}}open{{end}}>
+      <summary>Advanced Caddyfile customization</summary>
+      <div class="stack" style="margin-top:12px;">
+        <label class="field">
+          <span>Global options (inserted inside top-level <code>{ ... }</code>)</span>
+          <textarea name="custom_global" rows="3" class="mono" placeholder="servers {&#10;  protocols h1 h2&#10;}">{{.Ingress.CustomGlobal}}</textarea>
+        </label>
+        <label class="field">
+          <span>Extra custom Caddyfile blocks (raw sites, snippets, or non-Stello targets)</span>
+          <textarea name="custom_raw" rows="5" class="mono" placeholder="files.example.com {&#10;  respond &quot;hello&quot; 200&#10;}">{{.Ingress.CustomRaw}}</textarea>
+        </label>
+      </div>
+    </details>
+
+    <div class="modal-foot" style="justify-content:space-between;align-items:center;">
+      <span class="muted small">Changes are checked with <code>caddy validate</code> before reloading (zero downtime).</span>
+      <button type="submit" class="btn btn-primary btn-sm">Apply ingress config</button>
+    </div>
+  </form>
+
+  <details class="details-box">
+    <summary>Generated Caddyfile preview</summary>
+    <div style="margin-top:10px;">
+      <div class="actions" style="justify-content:flex-end;margin-bottom:8px;">
+        <button type="button" class="btn btn-xs btn-ghost" onclick="copyElementText('caddyfile-preview-pre', this)">Copy</button>
+      </div>
+      <pre id="caddyfile-preview-pre" class="terminal">{{.IngressCaddyfile}}</pre>
+    </div>
+  </details>
+
+  <div id="ingress-logs-box" class="hidden">
+    <div class="modal-head">
+      <h3>stello-caddy logs</h3>
+      <div class="actions">
+        <button type="button" class="btn btn-xs btn-secondary" onclick="viewIngressLogs()">Refresh</button>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="copyElementText('ingress-logs-pre', this)">Copy</button>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="document.getElementById('ingress-logs-box').classList.add('hidden')">Close</button>
+      </div>
+    </div>
+    <pre id="ingress-logs-pre" class="terminal"></pre>
+  </div>
+</div>
 {{end}}

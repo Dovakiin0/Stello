@@ -169,3 +169,124 @@ func TestServiceLogsRejectsFlagInjection(t *testing.T) {
 		t.Fatalf("expected invalid service name error for shell metacharacter")
 	}
 }
+
+func TestParseImageRepos(t *testing.T) {
+	yml := []byte(`
+services:
+  be:
+    image: ghcr.io/dovakiin0/reqva-be:d1a6f5b
+  fe:
+    image: ghcr.io/dovakiin0/reqva-fe:0cf326e@sha256:abcdef
+  reg:
+    image: localhost:5000/org/svc:v2
+  reg_untagged:
+    image: localhost:5000/org/other
+  tagvar:
+    image: ghcr.io/org/worker:${TAG:-latest}
+  db:
+    image: postgres:18-alpine
+  plain:
+    image: alpine
+  dyn:
+    image: ${REGISTRY}/org/app:v1
+`)
+	got, err := ParseImageRepos(yml)
+	if err != nil {
+		t.Fatalf("ParseImageRepos: %v", err)
+	}
+	want := []string{
+		"alpine",
+		"ghcr.io/dovakiin0/reqva-be",
+		"ghcr.io/dovakiin0/reqva-fe",
+		"ghcr.io/org/worker",
+		"localhost:5000/org/other",
+		"localhost:5000/org/svc",
+		"postgres",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+}
+
+func TestSelectUnusedImages(t *testing.T) {
+	raw := []byte(`sha256:aaa111|ghcr.io/dovakiin0/reqva-be:d1a6f5b
+sha256:aaa111|ghcr.io/dovakiin0/reqva-be:latest
+sha256:bbb222|ghcr.io/dovakiin0/reqva-be:0935812
+sha256:ccc333|ghcr.io/dovakiin0/reqva-be:0cf326e
+sha256:ddd444|ghcr.io/dovakiin0/reqva-be:<none>
+sha256:bbb222|ghcr.io/dovakiin0/reqva-be:0935812
+`)
+	used := map[string]bool{
+		"sha256:aaa111": true,
+	}
+	got := selectUnusedImages(raw, used)
+	want := []string{
+		"ghcr.io/dovakiin0/reqva-be:0935812",
+		"ghcr.io/dovakiin0/reqva-be:0cf326e",
+		"sha256:ddd444",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+}
+
+func TestBuildOverrideYAMLWithIngress(t *testing.T) {
+	yml := []byte(`
+services:
+  api:
+    image: alpine
+  web:
+    image: nginx
+    networks:
+      - frontend
+  worker:
+    image: alpine
+    networks:
+      backend: {}
+`)
+	svcNets, err := ParseServiceNetworks(yml)
+	if err != nil {
+		t.Fatalf("ParseServiceNetworks: %v", err)
+	}
+	if len(svcNets["api"]) != 0 || len(svcNets["web"]) != 1 || svcNets["web"][0] != "frontend" || svcNets["worker"][0] != "backend" {
+		t.Fatalf("unexpected svcNets: %+v", svcNets)
+	}
+
+	out, err := BuildOverrideYAMLWithIngress(
+		"demo", "abc123",
+		[]string{"api", "web", "worker"},
+		[]string{"SECRET_A"},
+		"stello_ingress",
+		map[string]string{
+			"api": "stello-demo-api",
+			"web": "stello-demo-web",
+		},
+		svcNets,
+	)
+	if err != nil {
+		t.Fatalf("BuildOverrideYAMLWithIngress: %v", err)
+	}
+	s := string(out)
+	for _, want := range []string{
+		"stello-demo-api",
+		"stello-demo-web",
+		"default:",
+		"frontend:",
+		"stello_ingress:",
+		"external: true",
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("expected %q in override yaml:\n%s", want, s)
+		}
+	}
+}

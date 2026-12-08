@@ -91,3 +91,26 @@ type Registry struct {
 	PasswordEnc string
 	CreatedAt   time.Time
 }
+
+type IngressConfig struct {
+	Enabled         bool
+	DashboardDomain string
+	ACMEEmail       string
+	CustomGlobal    string
+	CustomRaw       string
+	UpdatedAt       time.Time
+}
+
+type Route struct {
+	ID               int64
+	ProjectID        int64
+	Domain           string
+	ServiceName      string
+	TargetPort       int
+	CustomDirectives string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+
+	ProjectSlug string
+	ProjectName string
+}

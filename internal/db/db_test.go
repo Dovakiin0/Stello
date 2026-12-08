@@ -179,3 +179,64 @@ func TestDeploymentRetentionCap10(t *testing.T) {
 		t.Fatalf("expected 10 deployments for p2 after prune, got %d", len(got2))
 	}
 }
+
+func TestIngressConfigAndRoutes(t *testing.T) {
+	d, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer d.Close()
+
+	cfg, err := d.GetIngressConfig()
+	if err != nil || cfg.Enabled {
+		t.Fatalf("expected disabled default ingress config, got %+v err=%v", cfg, err)
+	}
+
+	cfg.Enabled = true
+	cfg.DashboardDomain = "ops.example.com"
+	cfg.ACMEEmail = "admin@example.com"
+	cfg.CustomGlobal = "servers {\n\tprotocols h1 h2\n}"
+	cfg.CustomRaw = "static.example.com {\n\trespond \"ok\" 200\n}"
+	if err := d.SaveIngressConfig(cfg); err != nil {
+		t.Fatalf("SaveIngressConfig: %v", err)
+	}
+	gotCfg, err := d.GetIngressConfig()
+	if err != nil || !gotCfg.Enabled || gotCfg.DashboardDomain != "ops.example.com" || gotCfg.ACMEEmail != "admin@example.com" {
+		t.Fatalf("unexpected ingress config round-trip: %+v err=%v", gotCfg, err)
+	}
+
+	repo := &Repository{Name: "infra", URL: "https://example.com/infra.git", Branch: "main", AuthType: "none"}
+	if _, err := d.CreateRepository(repo); err != nil {
+		t.Fatal(err)
+	}
+	proj := &Project{RepoID: repo.ID, Name: "api", Slug: "api", ComposePath: "api/compose.yml", SyncStatus: "synced"}
+	if _, err := d.CreateProject(proj); err != nil {
+		t.Fatal(err)
+	}
+
+	r1 := &Route{ProjectID: proj.ID, Domain: "api.example.com", ServiceName: "api", TargetPort: 3000, CustomDirectives: "encode zstd gzip"}
+	if _, err := d.CreateRoute(r1); err != nil {
+		t.Fatalf("CreateRoute: %v", err)
+	}
+	// Duplicate domain must fail UNIQUE constraint
+	if _, err := d.CreateRoute(&Route{ProjectID: proj.ID, Domain: "api.example.com", ServiceName: "web", TargetPort: 8080}); err == nil {
+		t.Fatalf("expected unique domain constraint failure")
+	}
+
+	r1.TargetPort = 4000
+	if err := d.UpdateRoute(r1); err != nil {
+		t.Fatalf("UpdateRoute: %v", err)
+	}
+	all, err := d.ListAllRoutes()
+	if err != nil || len(all) != 1 || all[0].TargetPort != 4000 || all[0].ProjectSlug != "api" {
+		t.Fatalf("ListAllRoutes: %+v err=%v", all, err)
+	}
+
+	// Deleting project cascades to routes
+	if err := d.DeleteProject(proj.ID); err != nil {
+		t.Fatal(err)
+	}
+	if all, err := d.ListAllRoutes(); err != nil || len(all) != 0 {
+		t.Fatalf("expected routes cascade deleted, got %+v err=%v", all, err)
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"stello/internal/config"
 	"stello/internal/crypto"
 	"stello/internal/db"
+	"stello/internal/ingress"
 	"stello/internal/notify"
 	"stello/internal/reconciler"
 )
@@ -35,6 +36,7 @@ type Server struct {
 	vault          *crypto.Vault
 	reconciler     *reconciler.Reconciler
 	notifier       *notify.Notifier
+	ingress        *ingress.Manager
 	pages          map[string]*template.Template
 	handler        http.Handler
 	assetVer       string
@@ -160,6 +162,10 @@ func computeAssetVersion() string {
 	return hex.EncodeToString(h.Sum(nil))[:8]
 }
 
+func (s *Server) SetIngress(m *ingress.Manager) {
+	s.ingress = m
+}
+
 func (s *Server) Handler() http.Handler {
 	return s.handler
 }
@@ -212,6 +218,10 @@ func (s *Server) routes() {
 	uiMux.HandleFunc("POST /projects/{id}/secrets/{secretId}/delete", s.requireAuth(s.handleDeleteSecret))
 	uiMux.HandleFunc("GET /api/projects/{id}/secrets/{secretId}/reveal", s.requireAuth(s.handleRevealSecret))
 
+	uiMux.HandleFunc("POST /projects/{id}/routes", s.requireAuth(s.handleCreateRoute))
+	uiMux.HandleFunc("POST /projects/{id}/routes/{routeId}/update", s.requireAuth(s.handleUpdateRoute))
+	uiMux.HandleFunc("POST /projects/{id}/routes/{routeId}/delete", s.requireAuth(s.handleDeleteRoute))
+
 	uiMux.HandleFunc("GET /repo", s.requireAuth(s.handleRepoPage))
 	uiMux.HandleFunc("POST /repo", s.requireAuth(s.handleSaveRepo))
 	uiMux.HandleFunc("POST /repo/sync-mode", s.requireAuth(s.handleRepoSyncMode))
@@ -228,6 +238,8 @@ func (s *Server) routes() {
 	uiMux.HandleFunc("POST /notifications/{id}/test", s.requireAuth(s.handleTestNotification))
 
 	uiMux.HandleFunc("GET /settings", s.requireAuth(s.handleSettingsPage))
+	uiMux.HandleFunc("POST /settings/ingress", s.requireAuth(s.handleSaveIngress))
+	uiMux.HandleFunc("GET /settings/ingress/logs", s.requireAuth(s.handleIngressLogs))
 	uiMux.HandleFunc("POST /settings/password", s.requireAuth(s.handleChangePassword))
 	uiMux.HandleFunc("POST /settings/registries", s.requireAuth(s.handleSaveRegistry))
 	uiMux.HandleFunc("POST /settings/registries/{id}/delete", s.requireAuth(s.handleDeleteRegistry))

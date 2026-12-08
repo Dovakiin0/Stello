@@ -365,4 +365,13 @@ func TestWebhookFailClosedReplayAndSecretCacheControl(t *testing.T) {
 	if wJSON.Code != http.StatusOK || wJSON.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("secrets json status=%d Cache-Control=%q", wJSON.Code, wJSON.Header().Get("Cache-Control"))
 	}
+
+	// Unix socket proxy requests ("@") are trusted for HTTPS/client IP detection.
+	unixReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	unixReq.RemoteAddr = "@"
+	unixReq.Header.Set("X-Forwarded-Proto", "https")
+	unixReq.Header.Set("X-Forwarded-For", "203.0.113.42")
+	if !srv.isHTTPS(unixReq) || srv.clientIP(unixReq) != "203.0.113.42" {
+		t.Fatalf("expected Unix socket proxy headers to be trusted, https=%v ip=%s", srv.isHTTPS(unixReq), srv.clientIP(unixReq))
+	}
 }

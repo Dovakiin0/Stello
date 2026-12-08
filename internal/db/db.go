@@ -136,6 +136,27 @@ CREATE TABLE IF NOT EXISTS registries (
 	password_enc TEXT NOT NULL,
 	created_at DATETIME NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS ingress_config (
+	id INTEGER PRIMARY KEY CHECK (id = 1),
+	enabled INTEGER NOT NULL DEFAULT 0,
+	dashboard_domain TEXT NOT NULL DEFAULT '',
+	acme_email TEXT NOT NULL DEFAULT '',
+	custom_global TEXT NOT NULL DEFAULT '',
+	custom_raw TEXT NOT NULL DEFAULT '',
+	updated_at DATETIME NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS routes (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+	domain TEXT UNIQUE NOT NULL,
+	service_name TEXT NOT NULL,
+	target_port INTEGER NOT NULL,
+	custom_directives TEXT NOT NULL DEFAULT '',
+	created_at DATETIME NOT NULL,
+	updated_at DATETIME NOT NULL
+);
 `
 	_, err := d.conn.Exec(schema)
 	return err

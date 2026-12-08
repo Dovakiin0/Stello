@@ -14,7 +14,13 @@ import (
 	"stello/internal/compose"
 	"stello/internal/db"
 	"stello/internal/git"
+	"stello/internal/ingress"
 )
+
+type routeView struct {
+	db.Route
+	Alias string
+}
 
 type projectCardView struct {
 	db.Project
@@ -160,6 +166,16 @@ func (s *Server) handleProjectDetail(w http.ResponseWriter, r *http.Request) {
 
 	secrets, _ := s.db.ListSecrets(p.ID)
 	deployments, _ := s.db.ListDeployments(p.ID, db.MaxDeploymentsPerProject)
+	rawRoutes, _ := s.db.ListRoutesByProject(p.ID)
+	routes := make([]routeView, 0, len(rawRoutes))
+	for _, rt := range rawRoutes {
+		routes = append(routes, routeView{
+			Route: rt,
+			Alias: ingress.ServiceAlias(p.Slug, rt.ServiceName),
+		})
+	}
+	ingCfg, _ := s.db.GetIngressConfig()
+	ingEnabled := ingCfg != nil && ingCfg.Enabled
 
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
@@ -199,6 +215,8 @@ func (s *Server) handleProjectDetail(w http.ResponseWriter, r *http.Request) {
 		"ActiveDep":       activeDep,
 		"ComposeYAML":     composeYAML,
 		"ComposeServices": composeServices,
+		"Routes":          routes,
+		"IngressEnabled":  ingEnabled,
 	}))
 }
 

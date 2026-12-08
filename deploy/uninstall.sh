@@ -32,6 +32,10 @@ if command -v systemctl >/dev/null 2>&1; then
   systemctl reset-failed stello 2>/dev/null || true
 fi
 
+if command -v docker >/dev/null 2>&1; then
+  docker rm -f stello-caddy >/dev/null 2>&1 || true
+fi
+
 rm -f /usr/local/bin/stello
 rm -rf /etc/stello
 

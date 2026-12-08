@@ -4,68 +4,142 @@
 
 # Stello
 
-Lightweight, single-binary Docker Compose GitOps & secrets deployment dashboard written in Go. Designed for low-resource servers.
+**Stello is all you need — on a fresh VPS or an existing server.**
 
-## Features
-
-- **Single Binary + SQLite (WAL):** No external database, no Node/React frontend build, minimal RAM footprint.
-- **Single Infra Repo + Auto-Discovery:** Connect one Git infrastructure repository as your single source of truth; Stello automatically scans for every `*compose*.yml` application on connect and on subsequent pushes.
-- **ArgoCD-style Selective Sync:** Tracks a deterministic SHA-256 hash of each project's Compose files and secrets. Changing one app's `docker-compose.yml` or secrets only redeploys that app.
-- **Git Webhooks + Polling:** Supports GitHub (`X-Hub-Signature-256`), Gitea (`X-Gitea-Signature`), and GitLab (`X-Gitlab-Token`) at `POST /webhooks/git` plus lightweight `git ls-remote` polling.
-- **In-Memory Per-Project Secrets (Dopbase-style):** Encrypted at rest with AES-256-GCM in SQLite. At deploy time, secrets are injected strictly into that project's `docker-compose.yml` services via `cmd.Env` and an in-memory key-name-only Compose override on `stdin` (`-f -`) — plaintext `.env` files never touch disk, and secrets are scrubbed from deployment logs.
-- **Smart Secrets Onboarding:** Detects `${VAR}` references inside your Compose files and highlights missing variables with one-click chips.
-- **Live Dashboard & SSE Logs:** Dark developer-tool UI with an expandable/retractable sidebar, live container health (`docker compose ps`), live deployment log streaming over SSE, and container log viewer.
-- **Notifications:** Discord webhooks, Telegram bots, and SMTP Email configured directly in the UI.
+ArgoCD-style GitOps, Vault-style encrypted secrets, and optional automatic HTTPS ingress in one tiny Go binary with SQLite. Connect **one Git infrastructure repository** and manage your Docker Compose apps, environment secrets, container logs, private registries, and domains straight from the dashboard — without Kubernetes, external databases, or Node.js overhead.
 
 ---
 
-## Install on Linux (systemd — Recommended)
+## Quick Start: Pick Your Server Setup
 
-Requires `curl`, `git`, and Docker Engine with the Compose plugin on the server.
+### Option 1: Fresh Server (Under 20 Seconds)
 
-### One-line install from GitHub Releases
+Blank Linux VPS with nothing installed yet (no Git, no Docker, no reverse proxy):
 
-By default, the installer binds Stello to `127.0.0.1:8080` so the dashboard is not exposed unencrypted on public interfaces. Put it behind an HTTPS reverse proxy (Caddy/Nginx), access it over an SSH tunnel/VPN, or pass `--expose` / `--addr` to bind another interface.
+1. Point a DNS `A`/`AAAA` record (e.g. `ops.example.com`) to your server IP and make sure ports `80` and `443` are open.
+2. Run one command:
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/refs/heads/master/deploy/install.sh | sudo bash -s -- --domain ops.example.com
+   ```
+
+   What happens automatically:
+   - Installs `git`, Docker Engine, and the Docker Compose plugin if missing.
+   - Installs Stello as a hardened `systemd` service bound to `127.0.0.1:8080`.
+   - Starts built-in Caddy (`caddy:2-alpine`) on ports `80`/`443` with automatic Let's Encrypt HTTPS proxying to Stello over a private Unix socket.
+
+3. Open **`https://ops.example.com`**, create your admin account, connect your infra Git repo, and attach secrets + subdomains to your apps directly from the dashboard.
+
+---
+
+### Option 2: Existing Server — Without a Reverse Proxy
+
+Already have Docker and apps running, and ports `80`/`443` are free:
+
+- Run the same command to keep existing Docker setup intact and immediately bring up HTTPS for Stello:
+
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/refs/heads/master/deploy/install.sh | sudo bash -s -- --domain ops.example.com
+  ```
+
+- **Or** install without `--domain` first, open the dashboard over an SSH tunnel (`ssh -L 8080:127.0.0.1:8080 user@server`), and enable **Settings → Ingress (Caddy HTTPS)** whenever you're ready:
+
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/refs/heads/master/deploy/install.sh | sudo bash
+  ```
+
+- Once Caddy Ingress is enabled, open any application's **Domains** tab to point `api.example.com` or `app.example.com` at any Compose service + internal container port — your `docker-compose.yml` files don't even need host `ports:`, and you can add custom Caddyfile directives (checked with `caddy validate` before zero-downtime `caddy reload`).
+
+---
+
+### Option 3: Existing Server — With Your Own Reverse Proxy (Nginx / Caddy / Traefik / Cloudflare Tunnel)
+
+Already running Nginx, Caddy, Traefik, or Cloudflare Tunnel on ports `80`/`443`:
+
+1. Built-in Caddy Ingress is **disabled by default**, so Stello never touches ports `80`/`443`. Install Stello on localhost (pass `--port 9090` if port `8080` is already in use, or `--skip-docker` if you prefer managing Docker yourself):
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/refs/heads/master/deploy/install.sh | sudo bash
+   # Or on a custom port:
+   curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/refs/heads/master/deploy/install.sh | sudo bash -s -- --port 9090
+   ```
+
+2. Point your existing proxy to `127.0.0.1:8080` (or your custom port):
+
+   **Caddy:**
+   ```caddyfile
+   ops.example.com {
+       reverse_proxy 127.0.0.1:8080
+   }
+   ```
+
+   **Nginx:**
+   ```nginx
+   server {
+       listen 443 ssl http2;
+       server_name ops.example.com;
+
+       location / {
+           proxy_pass http://127.0.0.1:8080;
+           proxy_set_header Host $host;
+           proxy_set_header X-Forwarded-Proto $scheme;
+           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+           proxy_buffering off; # required for live SSE deploy logs
+       }
+   }
+   ```
+
+   **Cloudflare Tunnel:** Point the hostname service to `http://127.0.0.1:8080` (and set `STELLO_TRUST_PROXY=true` in `/etc/stello/stello.env` if `cloudflared` runs outside host loopback, then `sudo systemctl restart stello`).
+
+---
+
+## Features
+
+- **Single Binary + SQLite (WAL):** No external database, no Node/React build step, minimal RAM/CPU footprint (deployment history automatically trims to the last 10 runs per project).
+- **Single Infra Repo + Auto-Discovery & Auto-Prune:** Connect one Git repository as your source of truth; Stello auto-discovers every `*compose*.yml` app, prunes deleted stacks cleanly, and auto-heals split services.
+- **ArgoCD-style Selective Sync & Webhook/Polling Switch:** Hashes each project's Compose directory + secrets so only changed apps redeploy. Toggle directly between **Webhook** (GitHub, Gitea, GitLab at `POST /webhooks/git`) and background **Polling**.
+- **In-Memory Per-Project Secrets (Vault-style):** Encrypted at rest with AES-256-GCM in SQLite and injected via `cmd.Env` + key-name-only Compose override on `stdin` (`-f -`) — plaintext `.env` files never touch disk. Includes missing `${VAR}` detection, bulk `.env` import, and a Vault-style **JSON toggle editor**.
+- **Optional Built-in Caddy HTTPS Ingress:** Opt-in `caddy:2-alpine` ingress on ports `80`/`443` with automatic Let's Encrypt TLS, per-app **Domains** tab (no host `ports:` needed via `stello_ingress`), safe `caddy validate` checks, zero-downtime `caddy reload`, and advanced global/raw Caddyfile editing.
+- **Automatic Post-Deploy Image Cleanup:** Removes unused older tags (such as previous commit-SHA tags) for deployed project images and dangling layers without touching any in-use or unrelated images.
+- **Private Container Registries:** Save encrypted `ghcr.io`, `docker.io`, or GitLab registry credentials under **Settings** — injected ephemerally via `DOCKER_CONFIG` during deploys.
+- **Live Dashboard & Notifications:** Instant app search (`/` shortcut), status filters, live container health + log viewer, SSE deployment streams, GitHub release update check in Settings, and Discord / Telegram / SMTP Email alerts.
+
+---
+
+## Installer Options, Updates & Uninstall (systemd)
+
+### Installer flags & local binary installs
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/refs/heads/master/deploy/install.sh | sudo bash
-```
-
-Optional overrides (custom port, bind address, or pinned release):
-
-```bash
-# Custom localhost port (e.g. 9090 -> 127.0.0.1:9090)
+# Fresh server with custom localhost port (127.0.0.1:9090)
 curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/refs/heads/master/deploy/install.sh | sudo bash -s -- --port 9090
 
 # Bind all interfaces explicitly (not recommended without a firewall / TLS proxy)
 curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/refs/heads/master/deploy/install.sh | sudo bash -s -- --expose --port 9090
 
-# Pin release tag + custom bind address
-curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/refs/heads/master/deploy/install.sh | sudo bash -s -- --addr 127.0.0.1:9090 --version v0.1.0
-```
+# Pin a specific release + skip automatic Docker installation
+curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/refs/heads/master/deploy/install.sh | sudo bash -s -- --version v1.4.5 --skip-docker
 
-Or install from a locally built binary:
-
-```bash
+# Install from a locally built binary
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o stello ./cmd/stello
 sudo bash deploy/install.sh --port 9090 ./stello
 ```
 
-To change the bind address or port later, edit `STELLO_ADDR` in `/etc/stello/stello.env` and restart:
+Change bind address or port later in `/etc/stello/stello.env`:
 
 ```bash
 sudo sed -i 's/^STELLO_ADDR=.*/STELLO_ADDR=127.0.0.1:9090/' /etc/stello/stello.env
 sudo systemctl restart stello
 ```
 
-Manage the service:
+Service management:
 
 ```bash
 sudo systemctl status stello
 sudo journalctl -u stello -f
 ```
 
-### Auto-Update (systemd)
+### Auto-Update
 
 Downloads the latest release binary from GitHub Releases, verifies its SHA-256 checksum, restarts `stello.service`, and automatically rolls back if startup fails (preserving `/var/lib/stello` and `/etc/stello`):
 
@@ -73,17 +147,17 @@ Downloads the latest release binary from GitHub Releases, verifies its SHA-256 c
 curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/refs/heads/master/deploy/update.sh | sudo bash
 ```
 
-Optional flags: `--version v0.2.0` to pin a version, `--force` to reinstall.
+Optional flags: `--version v1.4.5` to pin a version, `--force` to reinstall.
 
-### Clean Uninstall (systemd)
+### Clean Uninstall
 
-Removes the `stello` systemd unit, `/usr/local/bin/stello`, `/etc/stello`, `/var/lib/stello`, and the `stello` system user (deployed application containers are left untouched):
+Removes `stello.service`, the `stello-caddy` ingress container (if present), `/usr/local/bin/stello`, `/etc/stello`, `/var/lib/stello`, and the `stello` system user (deployed application containers are left untouched):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/refs/heads/master/deploy/uninstall.sh | sudo bash
 ```
 
-To keep your SQLite database, master key, and cloned repo at `/var/lib/stello`:
+Keep your SQLite database, master key, and cloned repo at `/var/lib/stello`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/refs/heads/master/deploy/uninstall.sh | sudo bash -s -- --keep-data
@@ -123,83 +197,13 @@ docker run -d \
   stello:latest
 ```
 
-For initial setup on a remote server bound to localhost, forward the port over SSH (`ssh -L 8080:127.0.0.1:8080 user@server`) or put Stello behind an HTTPS reverse proxy first, then open `http://localhost:8080` to create your admin account, connect your infra repo, and configure any required secrets.
-
-### Private Container Registries (GHCR / Docker Hub / GitLab)
-
-To pull private images in your Compose stacks, open **Settings → Container registries** in the Stello dashboard and save your registry credentials (for example `ghcr.io` with your GitHub username and a PAT with `read:packages` scope). Credentials are encrypted with AES-256-GCM in SQLite and injected via an ephemeral `DOCKER_CONFIG` directory during deploys.
-
 ---
 
-## Local Development
+## Private Container Registries (GHCR / Docker Hub / GitLab)
 
-Requirements: Go 1.26+, `git`, and Docker with the Compose plugin.
-
-```bash
-go build -o stello ./cmd/stello
-./stello --addr :8080 --data-dir ./data
-```
-
-Run tests:
-
-```bash
-go vet ./...
-go test -count=1 ./...
-```
+To pull private images in your Compose stacks, open **Settings → Container registries** in the Stello dashboard and save your credentials (for example `ghcr.io` with your GitHub username and a PAT with `read:packages`). Credentials stay encrypted in SQLite and are injected via an ephemeral `DOCKER_CONFIG` directory during deploys.
 
 ---
-
-## Publishing GitHub Releases
-
-Push a version tag matching `v*` to trigger [`.github/workflows/release.yml`](.github/workflows/release.yml), which tests the codebase, builds static binaries (`linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`) with `checksums.txt`, and publishes a GitHub Release:
-
-```bash
-git tag v0.1.0
-git push origin v0.1.0
-```
-
----
-
-## Configuration
-
-| Flag            | Env Var              | Default                         | Description                                                                   |
-| --------------- | -------------------- | ------------------------------- | ----------------------------------------------------------------------------- |
-| `--addr`        | `STELLO_ADDR`        | `127.0.0.1:8080`                | HTTP listen address                                                           |
-| `--data-dir`    | `STELLO_DATA_DIR`    | `./data`                        | Directory for `stello.db`, `master.key`, and cloned repo                      |
-| `--base-url`    | `STELLO_BASE_URL`    | _(auto from request)_           | Public base URL displayed for Git webhook endpoints                           |
-| `--trust-proxy` | `STELLO_TRUST_PROXY` | `false`                         | Trust `X-Forwarded-Proto` / `X-Forwarded-For` from non-loopback proxy peers   |
-| `--version`     | —                    | —                               | Print version and exit                                                        |
-| —               | `STELLO_MASTER_KEY`  | _(auto-generated `master.key`)_ | Optional 64-hex-char AES-256 master encryption key                            |
-
-## Security & Operations
-
-- **Docker socket & Git trust boundary:** Stello controls Docker via `/var/run/docker.sock` (via `SupplementaryGroups=docker` under systemd, with `/var/lib/stello` locked to `0700 stello:stello`). Access to the Docker socket and push access to the connected infra Git repo both carry host-equivalent privileges. Only connect trusted repositories and restrict dashboard access.
-- **Localhost-first + HTTPS reverse proxy:** Stello binds to `127.0.0.1:8080` by default so plaintext HTTP and the first-boot `/setup` page are never exposed directly on public interfaces. Place Caddy or Nginx in front with TLS (or use an SSH tunnel / Tailscale / WireGuard):
-  ```caddyfile
-  deploy.example.com {
-      reverse_proxy 127.0.0.1:8080
-  }
-  ```
-  ```nginx
-  server {
-      listen 443 ssl http2;
-      server_name deploy.example.com;
-      location / {
-          proxy_pass http://127.0.0.1:8080;
-          proxy_set_header Host $host;
-          proxy_set_header X-Forwarded-Proto $scheme;
-          proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-          proxy_buffering off; # required for live SSE deploy logs
-      }
-  }
-  ```
-  If your reverse proxy runs on a different host/container network (non-loopback), set `STELLO_TRUST_PROXY=true` so `Secure` cookies and rate-limit client IPs use forwarded headers.
-- **Backup & Recovery (`stello.db` + `master.key`):** Encrypted secrets, registry tokens, and Git credentials in `/var/lib/stello/stello.db` cannot be decrypted without the AES-256 key in `/var/lib/stello/master.key` (or `STELLO_MASTER_KEY`). Back up both safely (ideally storing the key separately from DB snapshots):
-  ```bash
-  sudo sqlite3 /var/lib/stello/stello.db ".backup /tmp/stello-backup.db"
-  sudo cp /var/lib/stello/master.key /tmp/stello-master.key
-  ```
-- **Built-in Web Hardening:** Argon2id password hashing (with timing-equalized unknown-user verification and concurrency cap), atomic single-admin `/setup`, per-IP login rate limiting, SHA-256 hashed `HttpOnly` / `SameSite=Lax` sessions (revoked & rotated on password change), `http.NewCrossOriginProtection` CSRF checks, security headers (`X-Frame-Options: DENY`, `CSP frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`), and fail-closed HMAC/token webhook auth with delivery-ID replay protection (`X-GitHub-Delivery`, `X-Gitea-Delivery`, `X-Gitlab-Event-UUID`).
 
 ## Infra Repository Layout
 
@@ -213,4 +217,60 @@ infra-repo/
 │   │   └── nginx.conf
 │   └── web/
 │       └── docker-compose.yml
+```
+
+---
+
+## Configuration
+
+| Flag               | Env Var                 | Default                         | Description                                                                   |
+| ------------------ | ----------------------- | ------------------------------- | ----------------------------------------------------------------------------- |
+| `--addr`           | `STELLO_ADDR`           | `127.0.0.1:8080`                | HTTP listen address                                                           |
+| `--data-dir`       | `STELLO_DATA_DIR`       | `./data`                        | Directory for `stello.db`, `master.key`, cloned repo, and Caddy state         |
+| `--base-url`       | `STELLO_BASE_URL`       | _(auto from request)_           | Public base URL displayed for Git webhook endpoints                           |
+| `--ingress-domain` | `STELLO_INGRESS_DOMAIN` | —                               | Optional dashboard domain to enable built-in Caddy HTTPS ingress on first run |
+| `--trust-proxy`    | `STELLO_TRUST_PROXY`    | `false`                         | Trust `X-Forwarded-Proto` / `X-Forwarded-For` from non-loopback proxy peers   |
+| `--version`        | —                       | —                               | Print version and exit                                                        |
+| —                  | `STELLO_MASTER_KEY`     | _(auto-generated `master.key`)_ | Optional 64-hex-char AES-256 master encryption key                            |
+
+---
+
+## Security & Operations
+
+- **Docker socket & Git trust boundary:** Stello controls Docker via `/var/run/docker.sock` (via `SupplementaryGroups=docker` under systemd, with `/var/lib/stello` locked to `0700 stello:stello`). Access to the Docker socket and push access to the connected infra Git repo both carry host-equivalent privileges. Only connect trusted repositories and restrict dashboard access.
+- **Localhost-first + HTTPS:** Stello binds to `127.0.0.1:8080` by default so plaintext HTTP and `/setup` are never exposed on public interfaces. Use built-in Caddy Ingress (`--domain` / **Settings → Ingress**), an external TLS proxy, or an SSH/VPN tunnel. If an external reverse proxy connects from a non-loopback address (for example a bridge container), set `STELLO_TRUST_PROXY=true`.
+- **Backup & Recovery (`stello.db` + `master.key`):** Encrypted secrets, registry tokens, and Git credentials in `/var/lib/stello/stello.db` cannot be decrypted without `/var/lib/stello/master.key` (or `STELLO_MASTER_KEY`). Back up both safely:
+  ```bash
+  sudo sqlite3 /var/lib/stello/stello.db ".backup /tmp/stello-backup.db"
+  sudo cp /var/lib/stello/master.key /tmp/stello-master.key
+  ```
+- **Built-in Web Hardening:** Argon2id password hashing (with timing-equalized unknown-user verification and concurrency cap), atomic single-admin `/setup`, per-IP login rate limiting, SHA-256 hashed `HttpOnly` / `SameSite=Lax` sessions (revoked & rotated on password change), `http.NewCrossOriginProtection` CSRF checks, security headers (`X-Frame-Options: DENY`, `CSP frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`), and fail-closed HMAC/token webhook auth with delivery-ID replay protection (`X-GitHub-Delivery`, `X-Gitea-Delivery`, `X-Gitlab-Event-UUID`).
+
+---
+
+## Local Development
+
+Requirements: Go 1.26+, `git`, and Docker with the Compose plugin.
+
+```bash
+go build -o stello ./cmd/stello
+./stello --addr 127.0.0.1:8080 --data-dir ./data
+```
+
+Run tests:
+
+```bash
+go vet ./...
+go test -count=1 ./...
+```
+
+---
+
+## Publishing GitHub Releases
+
+Push a version tag matching `v*` to trigger [`.github/workflows/release.yml`](.github/workflows/release.yml), which runs all tests, cross-compiles static binaries (`linux/amd64`, `linux/arm64`, `darwin/amd64`, `darwin/arm64`) with `checksums.txt`, and publishes a GitHub Release:
+
+```bash
+git tag v1.5.0
+git push origin v1.5.0
 ```

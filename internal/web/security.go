@@ -138,7 +138,7 @@ func (rc *replayCache) CheckAndMark(id string) bool {
 }
 
 func (s *Server) isTrustedProxy(r *http.Request) bool {
-	if s.cfg.TrustProxy {
+	if s.cfg.TrustProxy || r.RemoteAddr == "@" {
 		return true
 	}
 	host := r.RemoteAddr

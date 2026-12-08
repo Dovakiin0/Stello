@@ -22,6 +22,7 @@
 
 <div class="tabs">
   <a href="/projects/{{.Project.ID}}?tab=services" class="tab {{if eq .Tab "services"}}active{{end}}">Services ({{len .Health.Containers}})</a>
+  <a href="/projects/{{.Project.ID}}?tab=domains" class="tab {{if eq .Tab "domains"}}active{{end}}">Domains ({{len .Routes}})</a>
   <a href="/projects/{{.Project.ID}}?tab=secrets" class="tab {{if eq .Tab "secrets"}}active{{end}}">Secrets ({{len .Secrets}}){{if .MissingVars}} <span class="tab-dot"></span>{{end}}</a>
   <a href="/projects/{{.Project.ID}}?tab=deployments" class="tab {{if eq .Tab "deployments"}}active{{end}}">Deployments ({{len .Deployments}})</a>
   <a href="/projects/{{.Project.ID}}?tab=yaml" class="tab {{if eq .Tab "yaml"}}active{{end}}">Compose YAML</a>
@@ -77,6 +78,127 @@
     </div>
     <pre id="svc-logs-pre" class="terminal"></pre>
   </div>
+{{end}}
+
+{{if eq .Tab "domains"}}
+  {{if not .IngressEnabled}}
+  <div class="card notice-warn" style="margin-bottom:16px;">
+    <div class="modal-head" style="margin-bottom:0;">
+      <div>
+        <h3>Built-in Caddy ingress is currently disabled</h3>
+        <p class="muted small" style="margin:0;">You can add domains here now, then enable Caddy HTTPS in <a href="/settings#ingress">Settings → Ingress</a> so routes go live.</p>
+      </div>
+      <a href="/settings#ingress" class="btn btn-sm btn-secondary">Configure ingress →</a>
+    </div>
+  </div>
+  {{end}}
+
+  <div class="card" style="margin-bottom:16px;">
+    <h2>Attach domain or subdomain</h2>
+    <p class="muted small">Routes HTTPS traffic via Caddy directly to the service inside <code>stello_ingress</code> — your Compose file does not need host <code>ports:</code>. Point the domain's DNS A/AAAA record to this server first.</p>
+    <form method="post" action="/projects/{{.Project.ID}}/routes" class="stack" style="margin-top:12px;">
+      <div class="route-add-form">
+        <input type="text" name="domain" placeholder="api.example.com" required class="mono">
+        {{if .ComposeServices}}
+        <select name="service_name" required>
+          {{range .ComposeServices}}<option value="{{.}}">{{.}}</option>{{end}}
+        </select>
+        {{else}}
+        <input type="text" name="service_name" placeholder="service (e.g. api)" required class="mono">
+        {{end}}
+        <input type="number" name="target_port" min="1" max="65535" placeholder="Container port (e.g. 3000)" required class="mono">
+        <label class="check"><input type="checkbox" name="redeploy" checked> Sync network</label>
+        <button type="submit" class="btn btn-primary btn-sm">Add domain</button>
+      </div>
+      <details class="details-box">
+        <summary>Optional custom Caddy directives for this site block</summary>
+        <div style="margin-top:10px;">
+          <textarea name="custom_directives" rows="4" class="mono" placeholder="encode zstd gzip&#10;request_body {&#10;  max_size 50MB&#10;}"></textarea>
+        </div>
+      </details>
+    </form>
+  </div>
+
+  <div class="card">
+    {{if .Routes}}
+    <div class="table-wrap">
+      <table class="table">
+        <thead>
+          <tr>
+            <th>Domain</th>
+            <th>Service</th>
+            <th>Port</th>
+            <th>Upstream target</th>
+            <th>Directives</th>
+            <th class="right">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{range .Routes}}
+          <tr>
+            <td class="mono"><a href="https://{{.Domain}}" target="_blank" rel="noopener">{{.Domain}}</a></td>
+            <td class="mono">{{.ServiceName}}</td>
+            <td class="mono">{{.TargetPort}}</td>
+            <td class="mono small muted">{{.Alias}}:{{.TargetPort}}</td>
+            <td class="small">{{if .CustomDirectives}}<span class="pill pill-neutral">Custom</span>{{else}}<span class="muted">Default proxy</span>{{end}}</td>
+            <td class="right actions-cell">
+              <button type="button" class="btn btn-xs btn-secondary"
+                      data-route-id="{{.ID}}"
+                      data-domain="{{.Domain}}"
+                      data-service="{{.ServiceName}}"
+                      data-port="{{.TargetPort}}"
+                      data-directives="{{.CustomDirectives}}"
+                      onclick="openEditRouteModal(this)">Edit</button>
+              <form method="post" action="/projects/{{$.Project.ID}}/routes/{{.ID}}/delete" class="inline-form" onsubmit="return confirm('Remove domain {{.Domain}}?')">
+                <button type="submit" class="btn btn-xs btn-danger">Delete</button>
+              </form>
+            </td>
+          </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+    {{else}}
+      <div class="empty-inline"><p class="muted">No domains attached to this project yet.</p></div>
+    {{end}}
+  </div>
+
+  <dialog id="edit-route-modal" class="modal">
+    <form method="post" id="edit-route-form" data-project-id="{{.Project.ID}}" action="/projects/{{.Project.ID}}/routes/0/update" class="stack">
+      <div class="modal-head">
+        <h2>Edit domain route</h2>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('edit-route-modal')">✕</button>
+      </div>
+      <label class="field">
+        <span>Domain</span>
+        <input type="text" id="edit-route-domain" name="domain" required class="mono">
+      </label>
+      <div class="grid-2">
+        <label class="field">
+          <span>Service</span>
+          {{if .ComposeServices}}
+          <select id="edit-route-service" name="service_name" required>
+            {{range .ComposeServices}}<option value="{{.}}">{{.}}</option>{{end}}
+          </select>
+          {{else}}
+          <input type="text" id="edit-route-service" name="service_name" required class="mono">
+          {{end}}
+        </label>
+        <label class="field">
+          <span>Container port</span>
+          <input type="number" id="edit-route-port" name="target_port" min="1" max="65535" required class="mono">
+        </label>
+      </div>
+      <label class="field">
+        <span>Custom Caddy directives (optional)</span>
+        <textarea id="edit-route-directives" name="custom_directives" rows="5" class="mono" placeholder="encode zstd gzip"></textarea>
+      </label>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-ghost" onclick="closeModal('edit-route-modal')">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save changes</button>
+      </div>
+    </form>
+  </dialog>
 {{end}}
 
 {{if eq .Tab "secrets"}}

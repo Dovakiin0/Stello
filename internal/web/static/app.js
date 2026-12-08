@@ -441,6 +441,38 @@ function copyElementText(id, btn) {
   copyText(el.textContent || "", btn);
 }
 
+async function viewIngressLogs() {
+  const box = document.getElementById("ingress-logs-box");
+  const pre = document.getElementById("ingress-logs-pre");
+  if (!box || !pre) return;
+  box.classList.remove("hidden");
+  pre.textContent = "Loading…";
+  try {
+    const res = await fetch("/settings/ingress/logs", { cache: "no-store" });
+    const data = await res.json();
+    pre.textContent = data.logs || data.error || "(no logs yet — container may not be started)";
+  } catch (err) {
+    pre.textContent = "Failed to load Caddy logs.";
+  }
+}
+
+function openEditRouteModal(btn) {
+  const form = document.getElementById("edit-route-form");
+  if (!form || !btn) return;
+  const projId = form.dataset.projectId;
+  const routeId = btn.dataset.routeId;
+  form.action = `/projects/${projId}/routes/${routeId}/update`;
+  const dom = document.getElementById("edit-route-domain");
+  const svc = document.getElementById("edit-route-service");
+  const port = document.getElementById("edit-route-port");
+  const dir = document.getElementById("edit-route-directives");
+  if (dom) dom.value = btn.dataset.domain || "";
+  if (svc) svc.value = btn.dataset.service || "";
+  if (port) port.value = btn.dataset.port || "";
+  if (dir) dir.value = btn.dataset.directives || "";
+  openModal("edit-route-modal");
+}
+
 function copyText(text, btn) {
   navigator.clipboard?.writeText(text).then(() => {
     const orig = btn.textContent;

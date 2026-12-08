@@ -7,6 +7,8 @@ LISTEN_ADDR="${STELLO_ADDR:-}"
 LISTEN_PORT="${STELLO_PORT:-}"
 BIND_HOST="127.0.0.1"
 ADDR_EXPLICIT=false
+SKIP_DOCKER=false
+INGRESS_DOMAIN="${STELLO_DOMAIN:-}"
 LOCAL_BIN=""
 
 if [[ -n "$LISTEN_ADDR" || -n "$LISTEN_PORT" ]]; then
@@ -31,13 +33,22 @@ while [[ $# -gt 0 ]]; do
       BIND_HOST="0.0.0.0"
       shift
       ;;
+    --domain|-d)
+      [[ $# -ge 2 ]] || { echo "Missing value for $1"; exit 1; }
+      INGRESS_DOMAIN="$2"
+      shift 2
+      ;;
+    --skip-docker)
+      SKIP_DOCKER=true
+      shift
+      ;;
     --version|-v)
       [[ $# -ge 2 ]] || { echo "Missing value for $1"; exit 1; }
       VERSION="$2"
       shift 2
       ;;
     --help|-h)
-      echo "Usage: install.sh [--port <1-65535>] [--addr <host:port>] [--expose] [--version <tag>] [local-binary]"
+      echo "Usage: install.sh [--port <1-65535>] [--addr <host:port>] [--expose] [--domain <fqdn>] [--skip-docker] [--version <tag>] [local-binary]"
       exit 0
       ;;
     -*)
@@ -80,13 +91,48 @@ if ! command -v systemctl >/dev/null 2>&1; then
   exit 1
 fi
 
+install_pkg() {
+  local pkg="$1"
+  if command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get update -y >/dev/null 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive apt-get install -y "$pkg"
+  elif command -v dnf >/dev/null 2>&1; then
+    dnf install -y "$pkg"
+  elif command -v yum >/dev/null 2>&1; then
+    yum install -y "$pkg"
+  elif command -v apk >/dev/null 2>&1; then
+    apk add --no-cache "$pkg"
+  else
+    return 1
+  fi
+}
+
 if ! command -v git >/dev/null 2>&1; then
-  echo "git is required on the host. Install git and re-run."
-  exit 1
+  echo "git not found — installing git..."
+  if ! install_pkg git; then
+    echo "Failed to install git automatically. Please install git and re-run."
+    exit 1
+  fi
 fi
 
-if ! command -v docker >/dev/null 2>&1; then
-  echo "warning: docker CLI not found. Install Docker Engine + Compose plugin before deploying apps."
+if [[ "$SKIP_DOCKER" != "true" ]]; then
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "Docker not found — installing Docker Engine + Compose plugin..."
+    if ! curl -fsSL https://get.docker.com | sh; then
+      echo "Failed to install Docker automatically. Install Docker Engine and re-run (or pass --skip-docker)."
+      exit 1
+    fi
+    systemctl enable --now docker || true
+  elif ! systemctl is-active --quiet docker 2>/dev/null; then
+    systemctl enable --now docker || true
+  fi
+
+  if command -v docker >/dev/null 2>&1 && ! docker compose version >/dev/null 2>&1; then
+    echo "Docker Compose plugin not found — installing docker-compose-plugin..."
+    install_pkg docker-compose-plugin || echo "warning: could not install docker-compose-plugin automatically."
+  fi
+elif ! command -v docker >/dev/null 2>&1; then
+  echo "warning: docker CLI not found (--skip-docker specified)."
 fi
 
 TMP_DIR="$(mktemp -d)"
@@ -146,6 +192,15 @@ install -d -m 0700 -o stello -g stello /var/lib/stello
 install -d -m 0750 -o root -g stello /etc/stello
 install -m 0755 "$BIN_SRC" /usr/local/bin/stello
 
+upsert_env_var() {
+  local key="$1" val="$2" file="$3"
+  if grep -q "^${key}=" "$file"; then
+    sed -i "s|^${key}=.*|${key}=${val}|" "$file"
+  else
+    printf "\n%s=%s\n" "$key" "$val" >> "$file"
+  fi
+}
+
 ENV_FILE="/etc/stello/stello.env"
 if [[ ! -f "$ENV_FILE" ]]; then
   cat > "$ENV_FILE" <<EOF
@@ -158,11 +213,12 @@ EOF
   chmod 0640 "$ENV_FILE"
   chown root:stello "$ENV_FILE"
 elif [[ "$ADDR_EXPLICIT" == "true" ]]; then
-  if grep -q '^STELLO_ADDR=' "$ENV_FILE"; then
-    sed -i "s|^STELLO_ADDR=.*|STELLO_ADDR=${LISTEN_ADDR}|" "$ENV_FILE"
-  else
-    printf "\nSTELLO_ADDR=%s\n" "$LISTEN_ADDR" >> "$ENV_FILE"
-  fi
+  upsert_env_var "STELLO_ADDR" "$LISTEN_ADDR" "$ENV_FILE"
+fi
+
+if [[ -n "$INGRESS_DOMAIN" ]]; then
+  upsert_env_var "STELLO_INGRESS_DOMAIN" "$INGRESS_DOMAIN" "$ENV_FILE"
+  upsert_env_var "STELLO_BASE_URL" "https://${INGRESS_DOMAIN}" "$ENV_FILE"
 fi
 
 ACTIVE_ADDR="$LISTEN_ADDR"
@@ -203,10 +259,15 @@ systemctl enable --now stello
 echo ""
 echo "Stello is installed and running ($(/usr/local/bin/stello --version 2>/dev/null || echo 'ready'))."
 echo "  Listening:   ${ACTIVE_ADDR}"
-echo "  Dashboard:   http://localhost:${ACTIVE_ADDR##*:}"
-if [[ "$ACTIVE_ADDR" == 127.0.0.1:* || "$ACTIVE_ADDR" == localhost:* ]]; then
-  echo "  Access tip:  Bound to localhost. Use an HTTPS reverse proxy (Caddy/Nginx) or SSH tunnel:"
-  echo "               ssh -L ${ACTIVE_ADDR##*:}:127.0.0.1:${ACTIVE_ADDR##*:} user@server"
+if [[ -n "$INGRESS_DOMAIN" ]]; then
+  echo "  Dashboard:   https://${INGRESS_DOMAIN} (Caddy auto-HTTPS)"
+  echo "  DNS check:   Ensure ${INGRESS_DOMAIN} A/AAAA record points to this server and ports 80/443 are open."
+else
+  echo "  Dashboard:   http://localhost:${ACTIVE_ADDR##*:}"
+  if [[ "$ACTIVE_ADDR" == 127.0.0.1:* || "$ACTIVE_ADDR" == localhost:* ]]; then
+    echo "  Access tip:  Bound to localhost. Enable built-in Caddy HTTPS in Settings -> Ingress, use Nginx, or SSH tunnel:"
+    echo "               ssh -L ${ACTIVE_ADDR##*:}:127.0.0.1:${ACTIVE_ADDR##*:} user@server"
+  fi
 fi
 echo "  Backup tip:  Back up /var/lib/stello/master.key and /var/lib/stello/stello.db safely."
 echo "  Config file: /etc/stello/stello.env (edit STELLO_ADDR + systemctl restart stello to change bind/port)"

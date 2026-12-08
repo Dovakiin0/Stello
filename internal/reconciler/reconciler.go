@@ -21,6 +21,7 @@ import (
 	"stello/internal/crypto"
 	"stello/internal/db"
 	"stello/internal/git"
+	"stello/internal/ingress"
 	"stello/internal/notify"
 )
 
@@ -126,6 +127,7 @@ type Reconciler struct {
 	db       *db.DB
 	vault    *crypto.Vault
 	notifier *notify.Notifier
+	ingress  *ingress.Manager
 	logs     *LogBroadcaster
 	deployFn func(context.Context, compose.DeployOptions, io.Writer) error
 	downFn   func(context.Context, string, string) error
@@ -155,6 +157,10 @@ func New(dataDir string, d *db.DB, v *crypto.Vault, n *notify.Notifier) *Reconci
 		running:     make(map[int64]bool),
 		pending:     make(map[int64]Trigger),
 	}
+}
+
+func (r *Reconciler) SetIngress(m *ingress.Manager) {
+	r.ingress = m
 }
 
 func (r *Reconciler) Logs() *LogBroadcaster {
@@ -373,6 +379,9 @@ func (r *Reconciler) pruneDeletedProjects(ctx context.Context, repo *db.Reposito
 			return pruned, delErr
 		}
 		pruned++
+	}
+	if pruned > 0 && r.ingress != nil {
+		_ = r.ingress.ApplyIfEnabled(ctx)
 	}
 	return pruned, nil
 }
@@ -638,6 +647,26 @@ func (r *Reconciler) runDeploy(ctx context.Context, projectID int64, trig Trigge
 	registries, regErr := r.decryptRegistries()
 	composeAbs, pathErr := git.SafePath(r.RepoDir(p.RepoID), p.ComposePath)
 
+	var ingNet string
+	var ingSvcs []compose.IngressService
+	if r.ingress != nil {
+		if ingCfg, cerr := r.db.GetIngressConfig(); cerr == nil && ingCfg.Enabled {
+			if routes, rerr := r.db.ListRoutesByProject(p.ID); rerr == nil && len(routes) > 0 {
+				ingNet = ingress.NetworkName
+				seenSvc := make(map[string]bool, len(routes))
+				for _, rt := range routes {
+					if !seenSvc[rt.ServiceName] {
+						seenSvc[rt.ServiceName] = true
+						ingSvcs = append(ingSvcs, compose.IngressService{
+							Service: rt.ServiceName,
+							Alias:   ingress.ServiceAlias(p.Slug, rt.ServiceName),
+						})
+					}
+				}
+			}
+		}
+	}
+
 	var deployErr error
 	switch {
 	case hashErr != nil:
@@ -650,12 +679,14 @@ func (r *Reconciler) runDeploy(ctx context.Context, projectID int64, trig Trigge
 		deployErr = pathErr
 	default:
 		deployErr = r.deployFn(ctx, compose.DeployOptions{
-			Slug:           p.Slug,
-			CommitSHA:      repo.LastCommitSHA,
-			ComposeAbsPath: composeAbs,
-			PullImages:     p.PullImages,
-			Secrets:        secrets,
-			Registries:     registries,
+			Slug:            p.Slug,
+			CommitSHA:       repo.LastCommitSHA,
+			ComposeAbsPath:  composeAbs,
+			PullImages:      p.PullImages,
+			Secrets:         secrets,
+			Registries:      registries,
+			IngressNetwork:  ingNet,
+			IngressServices: ingSvcs,
 		}, lw)
 	}
 

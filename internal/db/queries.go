@@ -648,6 +648,132 @@ func (d *DB) DeleteRegistry(id int64) error {
 	return err
 }
 
+// --- Ingress & Routes ---
+
+func (d *DB) GetIngressConfig() (*IngressConfig, error) {
+	var cfg IngressConfig
+	var enabled int
+	err := d.conn.QueryRow(`
+		SELECT enabled, dashboard_domain, acme_email, custom_global, custom_raw, updated_at
+		FROM ingress_config WHERE id = 1`,
+	).Scan(&enabled, &cfg.DashboardDomain, &cfg.ACMEEmail, &cfg.CustomGlobal, &cfg.CustomRaw, &cfg.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &IngressConfig{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	cfg.Enabled = enabled == 1
+	return &cfg, nil
+}
+
+func (d *DB) SaveIngressConfig(cfg *IngressConfig) error {
+	now := time.Now().UTC()
+	_, err := d.conn.Exec(`
+		INSERT INTO ingress_config (id, enabled, dashboard_domain, acme_email, custom_global, custom_raw, updated_at)
+		VALUES (1, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			enabled = excluded.enabled,
+			dashboard_domain = excluded.dashboard_domain,
+			acme_email = excluded.acme_email,
+			custom_global = excluded.custom_global,
+			custom_raw = excluded.custom_raw,
+			updated_at = excluded.updated_at`,
+		boolInt(cfg.Enabled), cfg.DashboardDomain, cfg.ACMEEmail, cfg.CustomGlobal, cfg.CustomRaw, now,
+	)
+	if err == nil {
+		cfg.UpdatedAt = now
+	}
+	return err
+}
+
+func (d *DB) CreateRoute(r *Route) (int64, error) {
+	now := time.Now().UTC()
+	res, err := d.conn.Exec(`
+		INSERT INTO routes (project_id, domain, service_name, target_port, custom_directives, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		r.ProjectID, r.Domain, r.ServiceName, r.TargetPort, r.CustomDirectives, now, now,
+	)
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	r.ID = id
+	r.CreatedAt = now
+	r.UpdatedAt = now
+	return id, err
+}
+
+func (d *DB) UpdateRoute(r *Route) error {
+	now := time.Now().UTC()
+	_, err := d.conn.Exec(`
+		UPDATE routes
+		SET domain = ?, service_name = ?, target_port = ?, custom_directives = ?, updated_at = ?
+		WHERE id = ? AND project_id = ?`,
+		r.Domain, r.ServiceName, r.TargetPort, r.CustomDirectives, now, r.ID, r.ProjectID,
+	)
+	if err == nil {
+		r.UpdatedAt = now
+	}
+	return err
+}
+
+func (d *DB) GetRoute(id int64) (*Route, error) {
+	var r Route
+	err := d.conn.QueryRow(`
+		SELECT rt.id, rt.project_id, rt.domain, rt.service_name, rt.target_port, rt.custom_directives, rt.created_at, rt.updated_at,
+		       p.slug, p.name
+		FROM routes rt
+		JOIN projects p ON p.id = rt.project_id
+		WHERE rt.id = ?`, id,
+	).Scan(&r.ID, &r.ProjectID, &r.Domain, &r.ServiceName, &r.TargetPort, &r.CustomDirectives, &r.CreatedAt, &r.UpdatedAt, &r.ProjectSlug, &r.ProjectName)
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func (d *DB) DeleteRoute(projectID, routeID int64) error {
+	_, err := d.conn.Exec(`DELETE FROM routes WHERE id = ? AND project_id = ?`, routeID, projectID)
+	return err
+}
+
+func (d *DB) ListRoutesByProject(projectID int64) ([]Route, error) {
+	return d.listRoutesQuery(`
+		SELECT rt.id, rt.project_id, rt.domain, rt.service_name, rt.target_port, rt.custom_directives, rt.created_at, rt.updated_at,
+		       p.slug, p.name
+		FROM routes rt
+		JOIN projects p ON p.id = rt.project_id
+		WHERE rt.project_id = ?
+		ORDER BY rt.domain ASC`, projectID)
+}
+
+func (d *DB) ListAllRoutes() ([]Route, error) {
+	return d.listRoutesQuery(`
+		SELECT rt.id, rt.project_id, rt.domain, rt.service_name, rt.target_port, rt.custom_directives, rt.created_at, rt.updated_at,
+		       p.slug, p.name
+		FROM routes rt
+		JOIN projects p ON p.id = rt.project_id
+		ORDER BY rt.domain ASC`)
+}
+
+func (d *DB) listRoutesQuery(q string, args ...any) ([]Route, error) {
+	rows, err := d.conn.Query(q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Route
+	for rows.Next() {
+		var r Route
+		if err := rows.Scan(&r.ID, &r.ProjectID, &r.Domain, &r.ServiceName, &r.TargetPort, &r.CustomDirectives, &r.CreatedAt, &r.UpdatedAt, &r.ProjectSlug, &r.ProjectName); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 func boolInt(b bool) int {
 	if b {
 		return 1

@@ -27,13 +27,20 @@ type RegistryAuth struct {
 	Password string
 }
 
+type IngressService struct {
+	Service string
+	Alias   string
+}
+
 type DeployOptions struct {
-	Slug           string
-	CommitSHA      string
-	ComposeAbsPath string
-	PullImages     bool
-	Secrets        map[string]string // decrypted KEY=VALUE pairs
-	Registries     []RegistryAuth
+	Slug            string
+	CommitSHA       string
+	ComposeAbsPath  string
+	PullImages      bool
+	Secrets         map[string]string // decrypted KEY=VALUE pairs
+	Registries      []RegistryAuth
+	IngressNetwork  string
+	IngressServices []IngressService
 }
 
 type ContainerStatus struct {
@@ -91,6 +98,47 @@ func ParseContainerNames(composeYAML []byte) ([]string, error) {
 	return names, nil
 }
 
+func imageRepo(ref string) string {
+	s := strings.TrimSpace(ref)
+	if s == "" || s == "<none>" || strings.HasPrefix(s, "sha256:") {
+		return ""
+	}
+	if at := strings.IndexByte(s, '@'); at >= 0 {
+		s = s[:at]
+	}
+	lastSlash := strings.LastIndexByte(s, '/')
+	if colon := strings.IndexByte(s[lastSlash+1:], ':'); colon >= 0 {
+		s = s[:lastSlash+1+colon]
+	}
+	s = strings.TrimSpace(s)
+	if s == "" || s == "<none>" || strings.Contains(s, "$") {
+		return ""
+	}
+	return s
+}
+
+// ParseImageRepos extracts sorted unique image repository names from a compose YAML.
+func ParseImageRepos(composeYAML []byte) ([]string, error) {
+	var doc struct {
+		Services map[string]struct {
+			Image string `yaml:"image"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(composeYAML, &doc); err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool)
+	var repos []string
+	for _, svc := range doc.Services {
+		if repo := imageRepo(svc.Image); repo != "" && !seen[repo] {
+			seen[repo] = true
+			repos = append(repos, repo)
+		}
+	}
+	sort.Strings(repos)
+	return repos, nil
+}
+
 // ExtractEnvRefs scans composeYAML for ${VAR} / ${VAR:-default} references (ignoring $$ escapes)
 // and returns sorted unique environment variable names.
 func ExtractEnvRefs(composeYAML []byte) []string {
@@ -141,10 +189,51 @@ func ExtractEnvRefs(composeYAML []byte) []string {
 // BuildOverrideYAML creates an in-memory Compose override YAML containing Stello tracking labels
 // and secret KEY NAMES ONLY (never secret values) so Docker Compose pulls them from cmd.Env.
 func BuildOverrideYAML(slug, commitSHA string, targetServices, secretKeys []string) ([]byte, error) {
+	return BuildOverrideYAMLWithIngress(slug, commitSHA, targetServices, secretKeys, "", nil, nil)
+}
+
+// ParseServiceNetworks extracts declared network names per service from a compose YAML.
+func ParseServiceNetworks(composeYAML []byte) (map[string][]string, error) {
+	var doc struct {
+		Services map[string]struct {
+			Networks any `yaml:"networks"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(composeYAML, &doc); err != nil {
+		return nil, err
+	}
+	out := make(map[string][]string, len(doc.Services))
+	for svc, cfg := range doc.Services {
+		switch v := cfg.Networks.(type) {
+		case []any:
+			var list []string
+			for _, item := range v {
+				if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+					list = append(list, strings.TrimSpace(s))
+				}
+			}
+			out[svc] = list
+		case map[string]any:
+			var list []string
+			for k := range v {
+				if strings.TrimSpace(k) != "" {
+					list = append(list, strings.TrimSpace(k))
+				}
+			}
+			sort.Strings(list)
+			out[svc] = list
+		}
+	}
+	return out, nil
+}
+
+// BuildOverrideYAMLWithIngress builds the Compose override YAML including optional ingress network attachment.
+func BuildOverrideYAMLWithIngress(slug, commitSHA string, targetServices, secretKeys []string, ingressNet string, ingressAliases map[string]string, svcNetworks map[string][]string) ([]byte, error) {
 	sortedKeys := append([]string(nil), secretKeys...)
 	sort.Strings(sortedKeys)
 
 	servicesMap := make(map[string]map[string]any, len(targetServices))
+	attachedIngress := false
 	for _, svc := range targetServices {
 		svc = strings.TrimSpace(svc)
 		if svc == "" {
@@ -160,11 +249,34 @@ func BuildOverrideYAML(slug, commitSHA string, targetServices, secretKeys []stri
 		if len(sortedKeys) > 0 {
 			entry["environment"] = sortedKeys
 		}
+		if alias := strings.TrimSpace(ingressAliases[svc]); ingressNet != "" && alias != "" {
+			nets := make(map[string]any)
+			existing := svcNetworks[svc]
+			if len(existing) == 0 {
+				nets["default"] = map[string]any{}
+			} else {
+				for _, n := range existing {
+					nets[n] = map[string]any{}
+				}
+			}
+			nets[ingressNet] = map[string]any{
+				"aliases": []string{alias},
+			}
+			entry["networks"] = nets
+			attachedIngress = true
+		}
 		servicesMap[svc] = entry
 	}
 
 	doc := map[string]any{
 		"services": servicesMap,
+	}
+	if attachedIngress && ingressNet != "" {
+		doc["networks"] = map[string]any{
+			ingressNet: map[string]any{
+				"external": true,
+			},
+		}
 	}
 	return yaml.Marshal(doc)
 }
@@ -340,7 +452,22 @@ func Deploy(ctx context.Context, opts DeployOptions, logOut io.Writer) error {
 		envKeys = append(envKeys, k)
 	}
 
-	overrideBytes, err := BuildOverrideYAML(opts.Slug, opts.CommitSHA, allServices, envKeys)
+	var ingressAliases map[string]string
+	var svcNetworks map[string][]string
+	if opts.IngressNetwork != "" && len(opts.IngressServices) > 0 {
+		if err := ensureDockerNetwork(ctx, opts.IngressNetwork); err != nil {
+			return fmt.Errorf("ensure ingress network: %w", err)
+		}
+		ingressAliases = make(map[string]string, len(opts.IngressServices))
+		for _, isvc := range opts.IngressServices {
+			if isvc.Service != "" && isvc.Alias != "" {
+				ingressAliases[isvc.Service] = isvc.Alias
+			}
+		}
+		svcNetworks, _ = ParseServiceNetworks(rawYAML)
+	}
+
+	overrideBytes, err := BuildOverrideYAMLWithIngress(opts.Slug, opts.CommitSHA, allServices, envKeys, opts.IngressNetwork, ingressAliases, svcNetworks)
 	if err != nil {
 		return fmt.Errorf("build override yaml: %w", err)
 	}
@@ -404,6 +531,10 @@ func Deploy(ctx context.Context, opts DeployOptions, logOut io.Writer) error {
 		opts.Slug, filepath.Base(opts.ComposeAbsPath), pullPolicy)
 
 	runErr := cmd.Run()
+	if runErr == nil {
+		repos := collectProjectImageRepos(ctx, opts.Slug, rawYAML)
+		cleanupUnusedProjectImages(ctx, repos, scrubber)
+	}
 	_ = scrubber.Flush()
 	return runErr
 }
@@ -519,7 +650,141 @@ func removeConflictingStelloContainers(ctx context.Context, slug string, names [
 	}
 }
 
+func ensureDockerNetwork(ctx context.Context, name string) error {
+	if err := exec.CommandContext(ctx, "docker", "network", "inspect", name).Run(); err == nil {
+		return nil
+	}
+	out, err := exec.CommandContext(ctx, "docker", "network", "create", name).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("docker network create %s: %s", name, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func projectContainerImageRepos(ctx context.Context, slug string) []string {
+	ps := exec.CommandContext(ctx, "docker", "ps", "-aq", "--filter", "label=com.docker.compose.project="+slug)
+	psOut, err := ps.Output()
+	if err != nil {
+		return nil
+	}
+	ids := strings.Fields(string(psOut))
+	if len(ids) == 0 {
+		return nil
+	}
+	args := append([]string{"inspect", "--format", "{{.Config.Image}}"}, ids...)
+	inspOut, err := exec.CommandContext(ctx, "docker", args...).Output()
+	if err != nil {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var repos []string
+	for _, line := range strings.Split(string(inspOut), "\n") {
+		if repo := imageRepo(line); repo != "" && !seen[repo] {
+			seen[repo] = true
+			repos = append(repos, repo)
+		}
+	}
+	sort.Strings(repos)
+	return repos
+}
+
+func collectProjectImageRepos(ctx context.Context, slug string, rawYAML []byte) []string {
+	seen := make(map[string]bool)
+	var repos []string
+	add := func(list []string) {
+		for _, r := range list {
+			if r != "" && !seen[r] {
+				seen[r] = true
+				repos = append(repos, r)
+			}
+		}
+	}
+	if yamlRepos, err := ParseImageRepos(rawYAML); err == nil {
+		add(yamlRepos)
+	}
+	add(projectContainerImageRepos(ctx, slug))
+	sort.Strings(repos)
+	return repos
+}
+
+func selectUnusedImages(imagesOutput []byte, usedIDs map[string]bool) []string {
+	seen := make(map[string]bool)
+	var targets []string
+	for _, rawLine := range strings.Split(string(imagesOutput), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		id, ref, ok := strings.Cut(line, "|")
+		if !ok {
+			continue
+		}
+		id = strings.TrimSpace(id)
+		ref = strings.TrimSpace(ref)
+		if id == "" || usedIDs[id] {
+			continue
+		}
+		target := ref
+		if ref == "" || strings.HasPrefix(ref, "<none>:") || strings.HasSuffix(ref, ":<none>") {
+			target = id
+		}
+		if target != "" && !seen[target] {
+			seen[target] = true
+			targets = append(targets, target)
+		}
+	}
+	return targets
+}
+
+func cleanupUnusedProjectImages(ctx context.Context, repos []string, logOut io.Writer) {
+	removed := 0
+	if len(repos) > 0 {
+		psOut, err := exec.CommandContext(ctx, "docker", "ps", "-aq").Output()
+		if err != nil {
+			return
+		}
+		usedIDs := make(map[string]bool)
+		if cids := strings.Fields(string(psOut)); len(cids) > 0 {
+			inspArgs := append([]string{"inspect", "--format", "{{.Image}}"}, cids...)
+			inspOut, err := exec.CommandContext(ctx, "docker", inspArgs...).Output()
+			if err != nil {
+				return
+			}
+			for _, id := range strings.Fields(string(inspOut)) {
+				usedIDs[id] = true
+			}
+		}
+
+		for _, repo := range repos {
+			imgOut, err := exec.CommandContext(ctx, "docker", "images", "--no-trunc", "--format", "{{.ID}}|{{.Repository}}:{{.Tag}}", repo).Output()
+			if err != nil {
+				continue
+			}
+			targets := selectUnusedImages(imgOut, usedIDs)
+			if len(targets) == 0 {
+				continue
+			}
+			for _, target := range targets {
+				if err := exec.CommandContext(ctx, "docker", "rmi", target).Run(); err == nil {
+					removed++
+				}
+			}
+		}
+	}
+
+	// Also clean dangling (<none>:<none>) layers left behind by mutable tags like :latest.
+	if pruneOut, err := exec.CommandContext(ctx, "docker", "image", "prune", "-f").Output(); err == nil {
+		if logOut != nil && removed == 0 && strings.Contains(string(pruneOut), "deleted:") {
+			_, _ = fmt.Fprintf(logOut, "[stello] pruned dangling image layers\n")
+		}
+	}
+	if logOut != nil && removed > 0 {
+		_, _ = fmt.Fprintf(logOut, "[stello] cleaned up %d unused old image(s)\n", removed)
+	}
+}
+
 func Down(ctx context.Context, slug, composeAbsPath string) error {
+	repos := projectContainerImageRepos(ctx, slug)
 	args := []string{"compose", "-p", slug}
 	if composeAbsPath != "" {
 		args = append(args, "--project-directory", filepath.Dir(composeAbsPath), "-f", composeAbsPath)
@@ -559,5 +824,6 @@ func Down(ctx context.Context, slug, composeAbsPath string) error {
 			_ = exec.CommandContext(ctx, "docker", rmNetArgs...).Run()
 		}
 	}
+	cleanupUnusedProjectImages(ctx, repos, nil)
 	return nil
 }
