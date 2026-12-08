@@ -27,8 +27,9 @@ Blank Linux VPS with nothing installed yet (no Git, no Docker, no reverse proxy)
    - Installs `git`, Docker Engine, and the Docker Compose plugin if missing.
    - Installs Stello as a hardened `systemd` service bound to `127.0.0.1:8080`.
    - Starts built-in Caddy (`caddy:2-alpine`) on ports `80`/`443` with automatic Let's Encrypt HTTPS proxying to Stello over a private Unix socket.
+   - Prints a one-time first-boot setup token from `/var/lib/stello/setup.token`.
 
-3. Open **`https://ops.example.com`**, create your admin account, connect your infra Git repo, and attach secrets + subdomains to your apps directly from the dashboard.
+3. Open **`https://ops.example.com`**, enter the setup token to create your admin account, connect your infra Git repo, and attach secrets + subdomains to your apps directly from the dashboard.
 
 ---
 
@@ -219,6 +220,40 @@ infra-repo/
 │       └── docker-compose.yml
 ```
 
+## Writing a `docker-compose.yml` for Stello
+
+Because Stello manages TLS routing and runtime secrets in memory, most HTTP apps only need a short, minimal Compose file:
+
+```yaml
+services:
+  api:
+    image: ghcr.io/example/api:latest
+    restart: unless-stopped
+    environment:
+      - HOSTNAME=0.0.0.0
+      - PORT=8080
+      - DATABASE_URL=${DATABASE_URL}
+      - API_SECRET=${API_SECRET}
+    volumes:
+      - api-data:/data
+    networks:
+      - app-net
+
+volumes:
+  api-data:
+
+networks:
+  app-net:
+    external: true
+```
+
+Key guidelines:
+- **Omit `ports:` for HTTP/HTTPS apps:** When you attach a domain in **Project → Domains**, Stello automatically joins the service to `stello_ingress` and routes Caddy directly to its internal container port. Omitting `ports:` keeps your services unexposed on your public VPS IP.
+- **Bind `0.0.0.0` inside the container:** Services listening only on `127.0.0.1` inside a container cannot be reached by `stello-caddy`. Binding `0.0.0.0` with no `ports:` mapping remains private inside Docker.
+- **When to keep `ports:`:** Keep `ports:` only for non-HTTP protocols (for example SMTP/IMAP `25`, `465`, `587`, `993`) or host-local CLI access (`127.0.0.1:5432:5432`, never bare `5432:5432`).
+- **Secrets without `.env` files:** Reference `${VAR}` in `environment:` and add the values in **Project → Secrets**. Stello injects them only into `docker compose up`'s memory and never writes `.env` files to disk.
+- **Static sites & systemd services:** Place static files under `/var/lib/stello/caddy/www` (mounted read-only at `/srv/www` inside Caddy) and proxy host/systemd services with `host.docker.internal:<port>` via **Settings → Ingress → Custom Caddyfile blocks**.
+
 ---
 
 ## Configuration
@@ -232,6 +267,7 @@ infra-repo/
 | `--trust-proxy`    | `STELLO_TRUST_PROXY`    | `false`                         | Trust `X-Forwarded-Proto` / `X-Forwarded-For` from non-loopback proxy peers   |
 | `--version`        | —                       | —                               | Print version and exit                                                        |
 | —                  | `STELLO_MASTER_KEY`     | _(auto-generated `master.key`)_ | Optional 64-hex-char AES-256 master encryption key                            |
+| —                  | `STELLO_SETUP_TOKEN`    | _(auto-generated `setup.token`)_| Optional override for the one-time first-boot admin setup token               |
 
 ---
 
