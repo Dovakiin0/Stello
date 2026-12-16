@@ -174,6 +174,30 @@ CREATE TABLE IF NOT EXISTS base_domains (
 	proxied INTEGER NOT NULL DEFAULT 0,
 	created_at DATETIME NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS recovery_codes (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	code_hash TEXT NOT NULL,
+	used_at DATETIME,
+	created_at DATETIME NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS webauthn_credentials (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	credential_id BLOB UNIQUE NOT NULL,
+	public_key BLOB NOT NULL,
+	attestation_type TEXT NOT NULL DEFAULT '',
+	aaguid BLOB,
+	sign_count INTEGER NOT NULL DEFAULT 0,
+	transports TEXT NOT NULL DEFAULT '',
+	backup_eligible INTEGER NOT NULL DEFAULT 0,
+	backup_state INTEGER NOT NULL DEFAULT 0,
+	created_at DATETIME NOT NULL,
+	last_used_at DATETIME
+);
 `
 	if _, err := d.conn.Exec(schema); err != nil {
 		return err
@@ -183,6 +207,8 @@ CREATE TABLE IF NOT EXISTS base_domains (
 		`ALTER TABLE routes ADD COLUMN cf_zone_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE routes ADD COLUMN cf_record_id TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE routes ADD COLUMN cf_proxied INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE users ADD COLUMN totp_secret_enc TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0`,
 	} {
 		if _, err := d.conn.Exec(colSQL); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
 			return err

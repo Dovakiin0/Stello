@@ -43,6 +43,7 @@ type Server struct {
 	loginLimiter   *rateLimiter
 	webhookLimiter *rateLimiter
 	webhookReplays *replayCache
+	mfaStore       *mfaChallengeStore
 	authSem        chan struct{}
 	setupMu        sync.Mutex
 	setupToken     string
@@ -150,6 +151,7 @@ func NewServer(cfg config.Config, d *db.DB, v *crypto.Vault, rec *reconciler.Rec
 		loginLimiter:   newRateLimiter(8, 5*time.Minute),
 		webhookLimiter: newRateLimiter(60, time.Minute),
 		webhookReplays: newReplayCache(10*time.Minute, 4096),
+		mfaStore:       newMFAChallengeStore(),
 		authSem:        make(chan struct{}, 4),
 		releaseAPIURL:  githubReleaseAPI,
 	}
@@ -205,6 +207,10 @@ func (s *Server) routes() {
 	uiMux.HandleFunc("POST /setup", s.handleSetupSubmit)
 	uiMux.HandleFunc("GET /login", s.handleLoginPage)
 	uiMux.HandleFunc("POST /login", s.handleLoginSubmit)
+	uiMux.HandleFunc("GET /login/2fa", s.handleLogin2FAPage)
+	uiMux.HandleFunc("POST /login/2fa", s.handleLogin2FASubmit)
+	uiMux.HandleFunc("POST /login/passkey/begin", s.handlePasskeyLoginBegin)
+	uiMux.HandleFunc("POST /login/passkey/finish", s.handlePasskeyLoginFinish)
 	uiMux.HandleFunc("POST /logout", s.handleLogout)
 
 	// Authenticated UI & API
@@ -253,6 +259,13 @@ func (s *Server) routes() {
 	uiMux.HandleFunc("POST /settings/ingress", s.requireAuth(s.handleSaveIngress))
 	uiMux.HandleFunc("GET /settings/ingress/logs", s.requireAuth(s.handleIngressLogs))
 	uiMux.HandleFunc("POST /settings/password", s.requireAuth(s.handleChangePassword))
+	uiMux.HandleFunc("POST /settings/2fa/begin", s.requireAuth(s.handleTOTPSetupBegin))
+	uiMux.HandleFunc("POST /settings/2fa/confirm", s.requireAuth(s.handleTOTPSetupConfirm))
+	uiMux.HandleFunc("POST /settings/2fa/disable", s.requireAuth(s.handleTOTPDisable))
+	uiMux.HandleFunc("POST /settings/2fa/recovery", s.requireAuth(s.handleTOTPRegenRecovery))
+	uiMux.HandleFunc("POST /settings/passkeys/begin", s.requireAuth(s.handlePasskeyRegisterBegin))
+	uiMux.HandleFunc("POST /settings/passkeys/finish", s.requireAuth(s.handlePasskeyRegisterFinish))
+	uiMux.HandleFunc("POST /settings/passkeys/{id}/delete", s.requireAuth(s.handlePasskeyDelete))
 	uiMux.HandleFunc("POST /settings/registries", s.requireAuth(s.handleSaveRegistry))
 	uiMux.HandleFunc("POST /settings/registries/{id}/delete", s.requireAuth(s.handleDeleteRegistry))
 

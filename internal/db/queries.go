@@ -62,12 +62,27 @@ func (d *DB) CreateInitialUser(username, passwordHash string) (int64, error) {
 
 func (d *DB) GetUserByUsername(username string) (*User, error) {
 	u := &User{}
+	var totpEnabled int
 	err := d.conn.QueryRow(
-		`SELECT id, username, password_hash, created_at FROM users WHERE username = ?`, username,
-	).Scan(&u.ID, &u.Username, &u.PasswordHash, &u.CreatedAt)
+		`SELECT id, username, password_hash, totp_secret_enc, totp_enabled, created_at FROM users WHERE username = ?`, username,
+	).Scan(&u.ID, &u.Username, &u.PasswordHash, &u.TOTPSecretEnc, &totpEnabled, &u.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
+	u.TOTPEnabled = totpEnabled != 0
+	return u, nil
+}
+
+func (d *DB) GetUserByID(id int64) (*User, error) {
+	u := &User{}
+	var totpEnabled int
+	err := d.conn.QueryRow(
+		`SELECT id, username, password_hash, totp_secret_enc, totp_enabled, created_at FROM users WHERE id = ?`, id,
+	).Scan(&u.ID, &u.Username, &u.PasswordHash, &u.TOTPSecretEnc, &totpEnabled, &u.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	u.TOTPEnabled = totpEnabled != 0
 	return u, nil
 }
 
@@ -95,21 +110,166 @@ func (d *DB) CreateSession(tokenHash string, userID int64, expiresAt time.Time) 
 
 func (d *DB) GetSessionUser(tokenHash string) (*User, error) {
 	u := &User{}
+	var totpEnabled int
 	err := d.conn.QueryRow(`
-		SELECT u.id, u.username, u.password_hash, u.created_at
+		SELECT u.id, u.username, u.password_hash, u.totp_secret_enc, u.totp_enabled, u.created_at
 		FROM sessions s
 		JOIN users u ON u.id = s.user_id
 		WHERE s.token_hash = ? AND s.expires_at > ?`,
 		tokenHash, time.Now().UTC(),
-	).Scan(&u.ID, &u.Username, &u.PasswordHash, &u.CreatedAt)
+	).Scan(&u.ID, &u.Username, &u.PasswordHash, &u.TOTPSecretEnc, &totpEnabled, &u.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
+	u.TOTPEnabled = totpEnabled != 0
 	return u, nil
 }
 
 func (d *DB) DeleteSession(tokenHash string) error {
 	_, err := d.conn.Exec(`DELETE FROM sessions WHERE token_hash = ?`, tokenHash)
+	return err
+}
+
+// --- 2FA (TOTP & Recovery Codes) ---
+
+func (d *DB) SetUserTOTP(userID int64, secretEnc string, enabled bool) error {
+	en := 0
+	if enabled {
+		en = 1
+	}
+	_, err := d.conn.Exec(
+		`UPDATE users SET totp_secret_enc = ?, totp_enabled = ? WHERE id = ?`,
+		secretEnc, en, userID,
+	)
+	return err
+}
+
+func (d *DB) ReplaceRecoveryCodes(userID int64, codeHashes []string) error {
+	tx, err := d.conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`DELETE FROM recovery_codes WHERE user_id = ?`, userID); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	for _, h := range codeHashes {
+		if _, err := tx.Exec(
+			`INSERT INTO recovery_codes (user_id, code_hash, created_at) VALUES (?, ?, ?)`,
+			userID, h, now,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (d *DB) ConsumeRecoveryCode(userID int64, codeHash string) (bool, error) {
+	res, err := d.conn.Exec(
+		`UPDATE recovery_codes SET used_at = ? WHERE user_id = ? AND code_hash = ? AND used_at IS NULL`,
+		time.Now().UTC(), userID, codeHash,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+func (d *DB) RemainingRecoveryCodeCount(userID int64) (int, error) {
+	var n int
+	err := d.conn.QueryRow(
+		`SELECT COUNT(*) FROM recovery_codes WHERE user_id = ? AND used_at IS NULL`,
+		userID,
+	).Scan(&n)
+	return n, err
+}
+
+func (d *DB) DeleteRecoveryCodes(userID int64) error {
+	_, err := d.conn.Exec(`DELETE FROM recovery_codes WHERE user_id = ?`, userID)
+	return err
+}
+
+// --- Passkeys (WebAuthn) ---
+
+func (d *DB) CreatePasskey(p *Passkey) (int64, error) {
+	be, bs := 0, 0
+	if p.BackupEligible {
+		be = 1
+	}
+	if p.BackupState {
+		bs = 1
+	}
+	res, err := d.conn.Exec(`
+		INSERT INTO webauthn_credentials
+			(user_id, name, credential_id, public_key, attestation_type, aaguid, sign_count, transports, backup_eligible, backup_state, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.UserID, p.Name, p.CredentialID, p.PublicKey, p.AttestationType, p.AAGUID, p.SignCount, p.Transports, be, bs, time.Now().UTC(),
+	)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (d *DB) ListPasskeysByUser(userID int64) ([]Passkey, error) {
+	rows, err := d.conn.Query(`
+		SELECT id, user_id, name, credential_id, public_key, attestation_type, aaguid, sign_count, transports, backup_eligible, backup_state, created_at, last_used_at
+		FROM webauthn_credentials WHERE user_id = ? ORDER BY created_at DESC`, userID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Passkey
+	for rows.Next() {
+		var p Passkey
+		var be, bs int
+		if err := rows.Scan(&p.ID, &p.UserID, &p.Name, &p.CredentialID, &p.PublicKey, &p.AttestationType, &p.AAGUID, &p.SignCount, &p.Transports, &be, &bs, &p.CreatedAt, &p.LastUsedAt); err != nil {
+			return nil, err
+		}
+		p.BackupEligible = be != 0
+		p.BackupState = bs != 0
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) GetPasskeyByCredentialID(credID []byte) (*Passkey, error) {
+	var p Passkey
+	var be, bs int
+	err := d.conn.QueryRow(`
+		SELECT id, user_id, name, credential_id, public_key, attestation_type, aaguid, sign_count, transports, backup_eligible, backup_state, created_at, last_used_at
+		FROM webauthn_credentials WHERE credential_id = ?`, credID,
+	).Scan(&p.ID, &p.UserID, &p.Name, &p.CredentialID, &p.PublicKey, &p.AttestationType, &p.AAGUID, &p.SignCount, &p.Transports, &be, &bs, &p.CreatedAt, &p.LastUsedAt)
+	if err != nil {
+		return nil, err
+	}
+	p.BackupEligible = be != 0
+	p.BackupState = bs != 0
+	return &p, nil
+}
+
+func (d *DB) UpdatePasskeyUsage(credID []byte, signCount uint32, backupEligible, backupState bool) error {
+	be, bs := 0, 0
+	if backupEligible {
+		be = 1
+	}
+	if backupState {
+		bs = 1
+	}
+	_, err := d.conn.Exec(`
+		UPDATE webauthn_credentials
+		SET sign_count = ?, backup_eligible = ?, backup_state = ?, last_used_at = ?
+		WHERE credential_id = ?`,
+		signCount, be, bs, time.Now().UTC(), credID,
+	)
+	return err
+}
+
+func (d *DB) DeletePasskey(userID, id int64) error {
+	_, err := d.conn.Exec(`DELETE FROM webauthn_credentials WHERE id = ? AND user_id = ?`, id, userID)
 	return err
 }
 

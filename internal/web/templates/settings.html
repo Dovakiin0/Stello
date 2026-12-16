@@ -78,6 +78,133 @@
   </div>
 </div>
 
+<div class="grid-2" style="margin-top:20px;">
+  <div class="card stack" id="security-2fa">
+    <div class="modal-head">
+      <div>
+        <div class="title-row">
+          <h2>Two-factor authentication</h2>
+          {{if .TOTPEnabled}}
+            <span class="pill pill-healthy">enabled</span>
+          {{else}}
+            <span class="pill pill-neutral">disabled</span>
+          {{end}}
+        </div>
+        <p class="muted small">Require a 6-digit TOTP code from an authenticator app when signing in with a password.</p>
+      </div>
+    </div>
+
+    <div id="totp-err" class="flash flash-err hidden" role="alert"></div>
+
+    {{if not .TOTPEnabled}}
+      <div id="totp-start-wrap">
+        <button type="button" class="btn btn-primary btn-sm" onclick="beginTOTPSetup()">Set up 2FA</button>
+      </div>
+      <div id="totp-setup-box" class="stack hidden">
+        <p class="small" style="margin:0;">Scan this QR code with your authenticator app (1Password, Bitwarden, Google Authenticator, etc.), then enter the 6-digit code.</p>
+        <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;">
+          <img id="totp-qr-img" src="" alt="2FA QR Code" style="width:160px;height:160px;border-radius:8px;background:#fff;padding:6px;">
+          <div class="stack" style="flex:1;min-width:180px;">
+            <span class="meta-k">Manual setup key</span>
+            <code id="totp-secret-code" class="mono" style="overflow-wrap:anywhere;"></code>
+            <label class="field">
+              <span>Verification code</span>
+              <input type="text" id="totp-verify-code" inputmode="numeric" autocomplete="one-time-code" placeholder="123456" class="mono">
+            </label>
+            <div class="actions">
+              <button type="button" class="btn btn-primary btn-sm" onclick="confirmTOTPSetup()">Confirm &amp; enable</button>
+              <button type="button" class="btn btn-ghost btn-sm" onclick="cancelTOTPSetup()">Cancel</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    {{else}}
+      <div class="notice">
+        <strong>Recovery codes remaining:</strong> <span class="mono">{{.RecoveryRemaining}}</span> of 8 unused.
+      </div>
+      <details class="details-box">
+        <summary>Regenerate recovery codes</summary>
+        <div class="stack" style="margin-top:10px;">
+          <label class="field">
+            <span>Current password</span>
+            <input type="password" id="regen-recovery-pw" autocomplete="current-password">
+          </label>
+          <div>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="regenRecoveryCodes()">Generate new codes</button>
+          </div>
+        </div>
+      </details>
+      <details class="details-box">
+        <summary>Disable 2FA</summary>
+        <form method="post" action="/settings/2fa/disable" class="stack" style="margin-top:10px;" onsubmit="return confirm('Disable two-factor authentication?')">
+          <label class="field">
+            <span>Current password</span>
+            <input type="password" name="current_password" required autocomplete="current-password">
+          </label>
+          <label class="field">
+            <span>Authenticator or recovery code</span>
+            <input type="text" name="code" required autocomplete="one-time-code" placeholder="123456 or XXXX-XXXX" class="mono">
+          </label>
+          <div>
+            <button type="submit" class="btn btn-danger btn-sm">Disable 2FA</button>
+          </div>
+        </form>
+      </details>
+    {{end}}
+
+    <div id="recovery-codes-box" class="notice notice-warn stack hidden">
+      <strong>Save these recovery codes now</strong>
+      <p class="small" style="margin:0;">Each code can be used once if you lose access to your authenticator app. They will not be shown again.</p>
+      <pre id="recovery-codes-pre" class="terminal" style="margin:0;"></pre>
+      <div class="actions">
+        <button type="button" class="btn btn-secondary btn-xs" onclick="copyRecoveryCodes(this)">Copy codes</button>
+        <button type="button" class="btn btn-primary btn-xs" onclick="window.location.reload()">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card stack" id="security-passkeys">
+    <div>
+      <h2>Passkeys</h2>
+      <p class="muted small">Sign in without a password using Touch ID, Face ID, Windows Hello, or a hardware key. Requires HTTPS or <code>localhost</code>.</p>
+    </div>
+
+    <div id="passkey-err" class="flash flash-err hidden" role="alert"></div>
+
+    <div class="actions" style="gap:8px;flex-wrap:wrap;">
+      <input type="text" id="passkey-name-input" placeholder="Passkey name (e.g. MacBook Touch ID)" maxlength="64" style="flex:1;min-width:180px;">
+      <button type="button" id="passkey-register-btn" class="btn btn-primary btn-sm" onclick="registerPasskey()">Register passkey</button>
+    </div>
+
+    {{if .Passkeys}}
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Last used</th>
+          <th class="right">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{range .Passkeys}}
+        <tr>
+          <td>{{.Name}}</td>
+          <td class="muted small">{{if .LastUsedAt}}{{timeAgo .LastUsedAt}}{{else}}never{{end}}</td>
+          <td class="right">
+            <form method="post" action="/settings/passkeys/{{.ID}}/delete" class="inline-form" onsubmit="return confirm('Remove passkey {{.Name}}?')">
+              <button type="submit" class="btn btn-xs btn-danger">Delete</button>
+            </form>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+    {{else}}
+      <p class="muted small" style="margin:0;">No passkeys registered yet.</p>
+    {{end}}
+  </div>
+</div>
+
 <div class="card stack" style="margin-top:20px;">
   <div>
     <h2>Container registries</h2>

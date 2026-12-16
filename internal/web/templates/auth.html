@@ -72,6 +72,26 @@
       </form>
     </div>
   </div>
+  {{else if eq .Mode "2fa"}}
+  <div class="card auth-card">
+    <div class="auth-header">
+      <span class="brand-mark" aria-hidden="true">
+        <img src="/static/icon.png" alt="" class="brand-logo">
+      </span>
+      <div>
+        <h1>Two-factor verification</h1>
+        <p class="muted small">Enter your 6-digit authenticator code or a recovery code.</p>
+      </div>
+    </div>
+    <form method="post" action="/login/2fa" class="stack">
+      <label class="field">
+        <span>Authentication code</span>
+        <input type="text" name="code" required autofocus autocomplete="one-time-code" placeholder="123456 or XXXX-XXXX" class="mono">
+      </label>
+      <button type="submit" class="btn btn-primary">Verify &amp; sign in</button>
+      <a href="/login" class="btn btn-ghost" style="text-align:center;">Back to sign in</a>
+    </form>
+  </div>
   {{else}}
   <div class="card auth-card">
     <div class="auth-header">
@@ -94,6 +114,11 @@
       </label>
       <button type="submit" class="btn btn-primary">Sign in</button>
     </form>
+    <div class="stack" style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border);">
+      <div id="passkey-login-err" class="flash flash-err hidden" role="alert"></div>
+      <button type="button" id="passkey-login-btn" class="btn btn-secondary" onclick="loginWithPasskey()">Sign in with a passkey</button>
+      <p id="passkey-insecure-note" class="muted small hidden" style="margin:0;">Passkeys require HTTPS or localhost.</p>
+    </div>
   </div>
   {{end}}
 </div>

@@ -3,10 +3,28 @@ package db
 import "time"
 
 type User struct {
-	ID           int64
-	Username     string
-	PasswordHash string
-	CreatedAt    time.Time
+	ID            int64
+	Username      string
+	PasswordHash  string
+	TOTPSecretEnc string
+	TOTPEnabled   bool
+	CreatedAt     time.Time
+}
+
+type Passkey struct {
+	ID              int64
+	UserID          int64
+	Name            string
+	CredentialID    []byte
+	PublicKey       []byte
+	AttestationType string
+	AAGUID          []byte
+	SignCount       uint32
+	Transports      string
+	BackupEligible  bool
+	BackupState     bool
+	CreatedAt       time.Time
+	LastUsedAt      *time.Time
 }
 
 type Session struct {

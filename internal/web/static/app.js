@@ -543,3 +543,232 @@ function copyText(text, btn) {
     setTimeout(() => { btn.textContent = orig; }, 1500);
   });
 }
+
+// --- 2FA (TOTP) ---
+
+let totpSetupToken = "";
+
+function showMFAError(id, msg) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (!msg) {
+    el.classList.add("hidden");
+    el.textContent = "";
+    return;
+  }
+  el.textContent = msg;
+  el.classList.remove("hidden");
+}
+
+async function beginTOTPSetup() {
+  showMFAError("totp-err", "");
+  try {
+    const res = await fetch("/settings/2fa/begin", { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) {
+      showMFAError("totp-err", data.error || "Failed to start 2FA setup.");
+      return;
+    }
+    totpSetupToken = data.setup_token || "";
+    const img = document.getElementById("totp-qr-img");
+    const sec = document.getElementById("totp-secret-code");
+    if (img) img.src = data.qr_data_url || "";
+    if (sec) sec.textContent = data.secret || "";
+    document.getElementById("totp-start-wrap")?.classList.add("hidden");
+    document.getElementById("totp-setup-box")?.classList.remove("hidden");
+    document.getElementById("totp-verify-code")?.focus();
+  } catch (_) {
+    showMFAError("totp-err", "Network error starting 2FA setup.");
+  }
+}
+
+function cancelTOTPSetup() {
+  totpSetupToken = "";
+  document.getElementById("totp-setup-box")?.classList.add("hidden");
+  document.getElementById("totp-start-wrap")?.classList.remove("hidden");
+  showMFAError("totp-err", "");
+}
+
+async function confirmTOTPSetup() {
+  showMFAError("totp-err", "");
+  const code = document.getElementById("totp-verify-code")?.value || "";
+  try {
+    const res = await fetch("/settings/2fa/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ setup_token: totpSetupToken, code }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      if (data.setup_token) totpSetupToken = data.setup_token;
+      showMFAError("totp-err", data.error || "Invalid verification code.");
+      return;
+    }
+    document.getElementById("totp-setup-box")?.classList.add("hidden");
+    showRecoveryCodes(data.recovery_codes || []);
+  } catch (_) {
+    showMFAError("totp-err", "Network error confirming 2FA.");
+  }
+}
+
+async function regenRecoveryCodes() {
+  showMFAError("totp-err", "");
+  const pw = document.getElementById("regen-recovery-pw")?.value || "";
+  try {
+    const res = await fetch("/settings/2fa/recovery", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ current_password: pw }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      showMFAError("totp-err", data.error || "Failed to regenerate recovery codes.");
+      return;
+    }
+    showRecoveryCodes(data.recovery_codes || []);
+  } catch (_) {
+    showMFAError("totp-err", "Network error regenerating recovery codes.");
+  }
+}
+
+function showRecoveryCodes(codes) {
+  const box = document.getElementById("recovery-codes-box");
+  const pre = document.getElementById("recovery-codes-pre");
+  if (pre) pre.textContent = codes.join("\n");
+  if (box) box.classList.remove("hidden");
+}
+
+function copyRecoveryCodes(btn) {
+  const pre = document.getElementById("recovery-codes-pre");
+  if (pre) copyText(pre.textContent, btn);
+}
+
+// --- Passkeys (WebAuthn) ---
+
+function b64urlToBuf(s) {
+  const pad = s.length % 4 === 0 ? "" : "=".repeat(4 - (s.length % 4));
+  const b64 = (s + pad).replace(/-/g, "+").replace(/_/g, "/");
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes.buffer;
+}
+
+function bufToB64url(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function registerPasskey() {
+  showMFAError("passkey-err", "");
+  if (!window.PublicKeyCredential || !window.isSecureContext) {
+    showMFAError("passkey-err", "Passkeys require HTTPS or localhost.");
+    return;
+  }
+  const name = (document.getElementById("passkey-name-input")?.value || "").trim() || "Passkey";
+  try {
+    const beginRes = await fetch("/settings/passkeys/begin", { method: "POST" });
+    const opts = await beginRes.json();
+    if (!beginRes.ok) {
+      showMFAError("passkey-err", opts.error || "Failed to start passkey registration.");
+      return;
+    }
+    const pk = opts.publicKey;
+    pk.challenge = b64urlToBuf(pk.challenge);
+    pk.user.id = b64urlToBuf(pk.user.id);
+    if (Array.isArray(pk.excludeCredentials)) {
+      pk.excludeCredentials = pk.excludeCredentials.map((c) => ({ ...c, id: b64urlToBuf(c.id) }));
+    }
+    const cred = await navigator.credentials.create({ publicKey: pk });
+    const payload = {
+      id: cred.id,
+      rawId: bufToB64url(cred.rawId),
+      type: cred.type,
+      authenticatorAttachment: cred.authenticatorAttachment || undefined,
+      response: {
+        clientDataJSON: bufToB64url(cred.response.clientDataJSON),
+        attestationObject: bufToB64url(cred.response.attestationObject),
+        transports: typeof cred.response.getTransports === "function" ? cred.response.getTransports() : undefined,
+      },
+    };
+    const finRes = await fetch("/settings/passkeys/finish?name=" + encodeURIComponent(name), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const finData = await finRes.json();
+    if (!finRes.ok) {
+      showMFAError("passkey-err", finData.error || "Passkey registration failed.");
+      return;
+    }
+    window.location.reload();
+  } catch (err) {
+    if (err && err.name === "NotAllowedError") {
+      showMFAError("passkey-err", "Passkey registration was cancelled.");
+    } else {
+      showMFAError("passkey-err", (err && err.message) || "Passkey registration failed.");
+    }
+  }
+}
+
+async function loginWithPasskey() {
+  showMFAError("passkey-login-err", "");
+  if (!window.PublicKeyCredential || !window.isSecureContext) {
+    showMFAError("passkey-login-err", "Passkeys require HTTPS or localhost.");
+    return;
+  }
+  try {
+    const beginRes = await fetch("/login/passkey/begin", { method: "POST" });
+    const opts = await beginRes.json();
+    if (!beginRes.ok) {
+      showMFAError("passkey-login-err", opts.error || "Failed to start passkey sign-in.");
+      return;
+    }
+    const pk = opts.publicKey;
+    pk.challenge = b64urlToBuf(pk.challenge);
+    if (Array.isArray(pk.allowCredentials)) {
+      pk.allowCredentials = pk.allowCredentials.map((c) => ({ ...c, id: b64urlToBuf(c.id) }));
+    }
+    const cred = await navigator.credentials.get({ publicKey: pk });
+    const payload = {
+      id: cred.id,
+      rawId: bufToB64url(cred.rawId),
+      type: cred.type,
+      authenticatorAttachment: cred.authenticatorAttachment || undefined,
+      response: {
+        clientDataJSON: bufToB64url(cred.response.clientDataJSON),
+        authenticatorData: bufToB64url(cred.response.authenticatorData),
+        signature: bufToB64url(cred.response.signature),
+        userHandle: cred.response.userHandle ? bufToB64url(cred.response.userHandle) : undefined,
+      },
+    };
+    const finRes = await fetch("/login/passkey/finish", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const finData = await finRes.json();
+    if (!finRes.ok) {
+      showMFAError("passkey-login-err", finData.error || "Passkey sign-in failed.");
+      return;
+    }
+    window.location.href = finData.redirect || "/";
+  } catch (err) {
+    if (err && err.name === "NotAllowedError") {
+      showMFAError("passkey-login-err", "Passkey sign-in was cancelled.");
+    } else {
+      showMFAError("passkey-login-err", (err && err.message) || "Passkey sign-in failed.");
+    }
+  }
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  if (!window.PublicKeyCredential || !window.isSecureContext) {
+    const loginBtn = document.getElementById("passkey-login-btn");
+    const note = document.getElementById("passkey-insecure-note");
+    if (loginBtn) loginBtn.disabled = true;
+    if (note) note.classList.remove("hidden");
+  }
+});
