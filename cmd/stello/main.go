@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log"
 	"net"
@@ -24,8 +25,18 @@ import (
 var version = "dev"
 
 func main() {
+	if handled, code := handleCLI(os.Args[1:], version, defaultCLIDeps()); handled {
+		if code != 0 {
+			os.Exit(code)
+		}
+		return
+	}
+
 	cfg, err := config.Load(os.Args[1:])
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
 		log.Fatalf("config: %v", err)
 	}
 	cfg.Version = version
