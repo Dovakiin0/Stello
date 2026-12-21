@@ -334,6 +334,7 @@ func (s *Server) handleSettingsPage(w http.ResponseWriter, r *http.Request) {
 		"UpdateAvailable":   isNewerVersion(curVerStr, rel.LatestTag),
 		"UpdateCheckErr":    rel.Err,
 		"UpdateCmd":         updateCmd,
+		"UpdateFallbackCmd": updateFallbackCmd,
 		"DataDir":           s.cfg.DataDir,
 		"Addr":              s.cfg.Addr,
 		"KeyPath":           s.vault.KeyPath,

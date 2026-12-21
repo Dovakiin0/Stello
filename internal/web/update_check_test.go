@@ -4,8 +4,12 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
+
+	"stello/internal/crypto"
 )
 
 func TestIsNewerVersion(t *testing.T) {
@@ -62,5 +66,68 @@ func TestGetReleaseStatusAndCaching(t *testing.T) {
 	_ = srv.getReleaseStatus(context.Background(), true)
 	if got := hits.Load(); got != 2 {
 		t.Fatalf("expected 2 HTTP calls after force check, got %d", got)
+	}
+}
+
+func TestSettingsUpdateBannerCommands(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tag_name":"v1.4.0","html_url":"https://github.com/Dovakiin0/Stello/releases/tag/v1.4.0"}`))
+	}))
+	defer ts.Close()
+
+	srv, database, _ := newTestServer(t)
+	srv.releaseAPIURL = ts.URL
+
+	hash, err := crypto.HashPassword("correct-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.CreateInitialUser("admin", hash); err != nil {
+		t.Fatal(err)
+	}
+
+	rLogin := formRequest(http.MethodPost, "/login", url.Values{
+		"username": {"admin"},
+		"password": {"correct-password"},
+	})
+	rLogin.RemoteAddr = "127.0.0.1:50001"
+	wLogin := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(wLogin, rLogin)
+	sessCookie := cookieByName(wLogin.Result(), sessionCookieName)
+	if sessCookie == nil {
+		t.Fatalf("expected session cookie on login")
+	}
+
+	// Older version shows banner with stello upgrade and canonical fallback URL.
+	srv.cfg.Version = "v1.3.5"
+	rOutdated := httptest.NewRequest(http.MethodGet, "/settings?check=1", nil)
+	rOutdated.AddCookie(sessCookie)
+	wOutdated := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(wOutdated, rOutdated)
+	if wOutdated.Code != http.StatusOK {
+		t.Fatalf("expected 200 for outdated /settings, got %d", wOutdated.Code)
+	}
+	body := wOutdated.Body.String()
+	if !strings.Contains(body, "stello upgrade") {
+		t.Fatalf("expected update banner to render 'stello upgrade'")
+	}
+	const wantFallback = "https://raw.githubusercontent.com/Dovakiin0/Stello/refs/heads/master/deploy/update.sh"
+	if !strings.Contains(body, wantFallback) {
+		t.Fatalf("expected update banner to render canonical fallback URL %q", wantFallback)
+	}
+
+	// Up-to-date version omits the update banner.
+	srv.cfg.Version = "v1.4.0"
+	rCurrent := httptest.NewRequest(http.MethodGet, "/settings", nil)
+	rCurrent.AddCookie(sessCookie)
+	wCurrent := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(wCurrent, rCurrent)
+	if wCurrent.Code != http.StatusOK {
+		t.Fatalf("expected 200 for current /settings, got %d", wCurrent.Code)
+	}
+	currentBody := wCurrent.Body.String()
+	if strings.Contains(currentBody, "is available on GitHub") || strings.Contains(currentBody, "stello upgrade") || strings.Contains(currentBody, wantFallback) {
+		t.Fatalf("expected update banner to be omitted when up to date")
 	}
 }

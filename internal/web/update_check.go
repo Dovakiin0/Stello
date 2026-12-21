@@ -13,7 +13,8 @@ import (
 const (
 	githubReleaseAPI  = "https://api.github.com/repos/Dovakiin0/Stello/releases/latest"
 	githubReleasePage = "https://github.com/Dovakiin0/Stello/releases/latest"
-	updateCmd         = "curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/master/deploy/update.sh | sudo bash"
+	updateCmd         = "stello upgrade"
+	updateFallbackCmd = "curl -fsSL https://raw.githubusercontent.com/Dovakiin0/Stello/refs/heads/master/deploy/update.sh | sudo bash"
 )
 
 type releaseCheck struct {

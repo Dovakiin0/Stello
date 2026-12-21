@@ -44,11 +44,12 @@
     </div>
     {{if .UpdateAvailable}}
     <div class="notice notice-warn">
-      <div><strong>Stello {{.LatestVersion}}</strong> is available on GitHub (<a href="{{.LatestURL}}" target="_blank" rel="noopener">release notes</a>). Run manually on your server to update:</div>
+      <div><strong>Stello {{.LatestVersion}}</strong> is available on GitHub (<a href="{{.LatestURL}}" target="_blank" rel="noopener">release notes</a>). Run on your server to update:</div>
       <div class="actions" style="margin-top:8px;">
         <code class="copy-code mono" style="overflow-wrap:anywhere;">{{.UpdateCmd}}</code>
         <button type="button" class="btn btn-xs btn-secondary" onclick="copyText('{{.UpdateCmd}}', this)">Copy</button>
       </div>
+      <div class="muted small" style="margin-top:8px;">On older installs without <code>stello upgrade</code>: <code class="mono" style="overflow-wrap:anywhere;">{{.UpdateFallbackCmd}}</code></div>
     </div>
     {{end}}
     <div class="notice">
