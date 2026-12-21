@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Dovakiin0/Stello/internal/compose"
-	"github.com/Dovakiin0/Stello/internal/crypto"
-	"github.com/Dovakiin0/Stello/internal/db"
-	"github.com/Dovakiin0/Stello/internal/git"
+	"github.com/Dovakiin0/Stello/v2/internal/compose"
+	"github.com/Dovakiin0/Stello/v2/internal/crypto"
+	"github.com/Dovakiin0/Stello/v2/internal/db"
+	"github.com/Dovakiin0/Stello/v2/internal/git"
 )
 
 func runGit(t *testing.T, dir string, args ...string) {

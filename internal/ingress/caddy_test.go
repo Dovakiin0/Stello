@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Dovakiin0/Stello/internal/db"
+	"github.com/Dovakiin0/Stello/v2/internal/db"
 )
 
 func TestServiceAliasAndValidateDomain(t *testing.T) {

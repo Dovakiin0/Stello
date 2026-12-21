@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/Dovakiin0/Stello/internal/crypto"
+	"github.com/Dovakiin0/Stello/v2/internal/crypto"
 )
 
 func TestIsNewerVersion(t *testing.T) {

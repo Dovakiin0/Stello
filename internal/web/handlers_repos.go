@@ -20,7 +20,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Dovakiin0/Stello/internal/db"
+	"github.com/Dovakiin0/Stello/v2/internal/db"
 )
 
 type repoView struct {

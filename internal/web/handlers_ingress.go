@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Dovakiin0/Stello/internal/db"
-	"github.com/Dovakiin0/Stello/internal/ingress"
-	"github.com/Dovakiin0/Stello/internal/reconciler"
+	"github.com/Dovakiin0/Stello/v2/internal/db"
+	"github.com/Dovakiin0/Stello/v2/internal/ingress"
+	"github.com/Dovakiin0/Stello/v2/internal/reconciler"
 )
 
 var routeServiceRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)

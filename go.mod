@@ -1,4 +1,4 @@
-module github.com/Dovakiin0/Stello
+module github.com/Dovakiin0/Stello/v2
 
 go 1.26.9
 

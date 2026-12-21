@@ -16,12 +16,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Dovakiin0/Stello/internal/config"
-	"github.com/Dovakiin0/Stello/internal/crypto"
-	"github.com/Dovakiin0/Stello/internal/db"
-	"github.com/Dovakiin0/Stello/internal/ingress"
-	"github.com/Dovakiin0/Stello/internal/notify"
-	"github.com/Dovakiin0/Stello/internal/reconciler"
+	"github.com/Dovakiin0/Stello/v2/internal/config"
+	"github.com/Dovakiin0/Stello/v2/internal/crypto"
+	"github.com/Dovakiin0/Stello/v2/internal/db"
+	"github.com/Dovakiin0/Stello/v2/internal/ingress"
+	"github.com/Dovakiin0/Stello/v2/internal/notify"
+	"github.com/Dovakiin0/Stello/v2/internal/reconciler"
 )
 
 //go:embed templates/*.html static/*

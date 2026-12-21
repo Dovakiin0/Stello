@@ -23,8 +23,8 @@ import (
 	"github.com/pquerna/otp/totp"
 	qrcode "github.com/skip2/go-qrcode"
 
-	"github.com/Dovakiin0/Stello/internal/crypto"
-	"github.com/Dovakiin0/Stello/internal/db"
+	"github.com/Dovakiin0/Stello/v2/internal/crypto"
+	"github.com/Dovakiin0/Stello/v2/internal/db"
 )
 
 const (

@@ -173,7 +173,7 @@ For shared hosting / cPanel without Docker, use the standalone **`stello-deploy`
 
 ```bash
 # Or install directly with Go (requires Go 1.26+)
-go install github.com/Dovakiin0/Stello/cmd/stello-deploy@latest
+go install github.com/Dovakiin0/Stello/v2/cmd/stello-deploy@latest
 ```
 
 ```yaml

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Dovakiin0/Stello/internal/db"
-	"github.com/Dovakiin0/Stello/internal/notify"
+	"github.com/Dovakiin0/Stello/v2/internal/db"
+	"github.com/Dovakiin0/Stello/v2/internal/notify"
 )
 
 func (s *Server) handleNotificationsPage(w http.ResponseWriter, r *http.Request) {

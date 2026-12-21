@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Dovakiin0/Stello/internal/deploy"
+	"github.com/Dovakiin0/Stello/v2/internal/deploy"
 )
 
 type stubTransport struct {
