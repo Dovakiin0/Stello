@@ -52,6 +52,11 @@ jobs:
             echo "Building ${out} (${TAG})..."
             CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
               go build -trimpath -ldflags="-s -w -X main.version=${TAG}" -o "${out}" ./cmd/stello
+
+            deploy_out="dist/stello-deploy-${goos}-${goarch}"
+            echo "Building ${deploy_out} (${TAG})..."
+            CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
+              go build -trimpath -ldflags="-s -w -X main.version=${TAG}" -o "${deploy_out}" ./cmd/stello-deploy
           done
 
           (cd dist && sha256sum stello-* > checksums.txt)

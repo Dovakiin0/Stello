@@ -26,6 +26,7 @@ Pick the setup that matches your server:
 | Localhost + SSH tunnel (default) | [Installation](#installation) | `127.0.0.1:8080` only |
 | Existing reverse proxy / tunnel | [Existing Reverse Proxy](#existing-reverse-proxy) | `127.0.0.1:<port>` only |
 | Containerized deployment | [Docker and Docker Compose](#docker-and-docker-compose) | `127.0.0.1:8080` (configurable) |
+| Shared hosting / cPanel (no Docker) | [Shared Hosting and cPanel](#shared-hosting-and-cpanel) (`stello-deploy`) | SFTP (`22`) or FTPS/FTP (`21`) |
 
 ---
 
@@ -163,6 +164,35 @@ Key guidelines:
 - **Omit `ports:` for HTTP/HTTPS apps:** When using built-in Caddy Ingress (**Project → Domains**), Stello joins the service to `stello_ingress` and routes directly to its internal container port, keeping services off your public VPS IP.
 - **Bind `0.0.0.0` inside the container:** Services listening only on `127.0.0.1` inside a container cannot be reached by `stello-caddy`.
 - **When to keep `ports:`:** Keep `ports:` only for non-HTTP protocols (e.g. `25`, `465`, `587`, `993`) or host-local access (`127.0.0.1:5432:5432`).
+
+---
+
+## Shared Hosting and cPanel
+
+For shared hosting / cPanel without Docker, use the standalone **`stello-deploy`** CLI binary (zero SQLite/server dependencies) from GitHub Actions or your local machine. It is app-agnostic: it transfers only changed files using a remote SHA-256 manifest (`<dest>/.htstello-sync.json`, whose `.ht` prefix is blocked from HTTP by Apache and LiteSpeed even inside `public_html`).
+
+```yaml
+concurrency:
+  group: deploy-cpanel-${{ github.ref }}
+  cancel-in-progress: false
+
+steps:
+  - name: Download stello-deploy
+    run: |
+      curl -fsSL https://github.com/Dovakiin0/Stello/releases/latest/download/stello-deploy-linux-amd64 -o /usr/local/bin/stello-deploy
+      chmod +x /usr/local/bin/stello-deploy
+
+  - name: Deploy Next.js standalone to cPanel
+    env:
+      STELLO_HOST: ${{ secrets.CPANEL_HOST }}
+      STELLO_USER: ${{ secrets.CPANEL_USER }}
+      STELLO_SSH_KEY: ${{ secrets.CPANEL_SSH_KEY }}
+    run: stello-deploy ./.next/standalone /home/user/app --exclude node_modules --delete --restart
+```
+
+- **Env vars:** `STELLO_HOST` (required), `STELLO_USER` (required), `STELLO_SSH_KEY` (inline PEM or key file path for SFTP), `STELLO_PASSWORD` (FTPS/FTP, or SFTP password fallback), optional `STELLO_PORT` (defaults: `22` sftp, `21` ftps/ftp), optional `STELLO_HOST_KEY` (pins SSH host key when set; skips host-key prompt with a notice when unset).
+- **Flags:** `--protocol sftp|ftps|ftp` (default `sftp`), repeatable `--exclude <glob>` (protects both upload and remote delete, e.g. cPanel's `node_modules` symlink), `--delete` (removes only files previously tracked in `.htstello-sync.json`, leaving untracked uploads/`.env`/`.htaccess` alone), `--restart` (writes a UTC timestamp to `<dest>/tmp/restart.txt` for Passenger), `--dry-run`, `--version`, `--help`.
+- **Keep `concurrency:` enabled** in GitHub Actions so two deploys do not race on `.htstello-sync.json`. Dotfiles (`.next/`, `.htaccess`) are included by default while `.git` and `.htstello-sync.json` are always skipped.
 
 ---
 
