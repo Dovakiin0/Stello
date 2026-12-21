@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
-	"stello/internal/crypto"
-	"stello/internal/db"
-	"stello/internal/ingress"
+	"github.com/Dovakiin0/Stello/internal/crypto"
+	"github.com/Dovakiin0/Stello/internal/db"
+	"github.com/Dovakiin0/Stello/internal/ingress"
 )
 
 func (s *Server) acquireAuthSlot(ctx context.Context) (func(), bool) {

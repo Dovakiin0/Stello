@@ -11,7 +11,7 @@ import (
 	"strings"
 	"syscall"
 
-	"stello/internal/deploy"
+	"github.com/Dovakiin0/Stello/internal/deploy"
 )
 
 var version = "dev"

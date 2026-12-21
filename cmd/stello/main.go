@@ -13,13 +13,13 @@ import (
 	"syscall"
 	"time"
 
-	"stello/internal/config"
-	"stello/internal/crypto"
-	"stello/internal/db"
-	"stello/internal/ingress"
-	"stello/internal/notify"
-	"stello/internal/reconciler"
-	"stello/internal/web"
+	"github.com/Dovakiin0/Stello/internal/config"
+	"github.com/Dovakiin0/Stello/internal/crypto"
+	"github.com/Dovakiin0/Stello/internal/db"
+	"github.com/Dovakiin0/Stello/internal/ingress"
+	"github.com/Dovakiin0/Stello/internal/notify"
+	"github.com/Dovakiin0/Stello/internal/reconciler"
+	"github.com/Dovakiin0/Stello/internal/web"
 )
 
 var version = "dev"

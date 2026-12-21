@@ -171,6 +171,11 @@ Key guidelines:
 
 For shared hosting / cPanel without Docker, use the standalone **`stello-deploy`** CLI binary (zero SQLite/server dependencies) from GitHub Actions or your local machine. It is app-agnostic: it transfers only changed files using a remote SHA-256 manifest (`<dest>/.htstello-sync.json`, whose `.ht` prefix is blocked from HTTP by Apache and LiteSpeed even inside `public_html`).
 
+```bash
+# Or install directly with Go (requires Go 1.26+)
+go install github.com/Dovakiin0/Stello/cmd/stello-deploy@latest
+```
+
 ```yaml
 concurrency:
   group: deploy-cpanel-${{ github.ref }}

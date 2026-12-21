@@ -13,8 +13,8 @@ import (
 
 	"github.com/pquerna/otp/totp"
 
-	"stello/internal/crypto"
-	"stello/internal/db"
+	"github.com/Dovakiin0/Stello/internal/crypto"
+	"github.com/Dovakiin0/Stello/internal/db"
 )
 
 func TestTOTPSetupLoginRecoveryAndDisable(t *testing.T) {

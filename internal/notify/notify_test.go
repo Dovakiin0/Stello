@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"stello/internal/crypto"
-	"stello/internal/db"
+	"github.com/Dovakiin0/Stello/internal/crypto"
+	"github.com/Dovakiin0/Stello/internal/db"
 )
 
 func TestDiscordAndTelegramSend(t *testing.T) {

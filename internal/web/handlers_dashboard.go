@@ -12,10 +12,10 @@ import (
 	"sync"
 	"time"
 
-	"stello/internal/compose"
-	"stello/internal/db"
-	"stello/internal/git"
-	"stello/internal/ingress"
+	"github.com/Dovakiin0/Stello/internal/compose"
+	"github.com/Dovakiin0/Stello/internal/db"
+	"github.com/Dovakiin0/Stello/internal/git"
+	"github.com/Dovakiin0/Stello/internal/ingress"
 )
 
 type routeView struct {

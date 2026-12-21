@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"stello/internal/config"
-	"stello/internal/crypto"
-	"stello/internal/db"
-	"stello/internal/notify"
-	"stello/internal/reconciler"
+	"github.com/Dovakiin0/Stello/internal/config"
+	"github.com/Dovakiin0/Stello/internal/crypto"
+	"github.com/Dovakiin0/Stello/internal/db"
+	"github.com/Dovakiin0/Stello/internal/notify"
+	"github.com/Dovakiin0/Stello/internal/reconciler"
 )
 
 func newTestServer(t *testing.T) (*Server, *db.DB, *crypto.Vault) {

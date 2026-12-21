@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"stello/internal/db"
+	"github.com/Dovakiin0/Stello/internal/db"
 )
 
 const (

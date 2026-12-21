@@ -17,12 +17,12 @@ import (
 	"sync"
 	"time"
 
-	"stello/internal/compose"
-	"stello/internal/crypto"
-	"stello/internal/db"
-	"stello/internal/git"
-	"stello/internal/ingress"
-	"stello/internal/notify"
+	"github.com/Dovakiin0/Stello/internal/compose"
+	"github.com/Dovakiin0/Stello/internal/crypto"
+	"github.com/Dovakiin0/Stello/internal/db"
+	"github.com/Dovakiin0/Stello/internal/git"
+	"github.com/Dovakiin0/Stello/internal/ingress"
+	"github.com/Dovakiin0/Stello/internal/notify"
 )
 
 type Trigger struct {

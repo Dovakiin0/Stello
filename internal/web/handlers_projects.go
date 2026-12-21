@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"stello/internal/compose"
-	"stello/internal/db"
-	"stello/internal/git"
-	"stello/internal/reconciler"
+	"github.com/Dovakiin0/Stello/internal/compose"
+	"github.com/Dovakiin0/Stello/internal/db"
+	"github.com/Dovakiin0/Stello/internal/git"
+	"github.com/Dovakiin0/Stello/internal/reconciler"
 )
 
 var secretKeyRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

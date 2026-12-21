@@ -18,8 +18,8 @@ import (
 	"strings"
 	"time"
 
-	"stello/internal/crypto"
-	"stello/internal/db"
+	"github.com/Dovakiin0/Stello/internal/crypto"
+	"github.com/Dovakiin0/Stello/internal/db"
 )
 
 type Event struct {
