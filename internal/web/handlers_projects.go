@@ -144,14 +144,9 @@ func (s *Server) handleUpsertSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	deployNow := r.FormValue("redeploy") == "on"
-	_ = s.reconciler.OnSecretsChanged(r.Context(), id, key+" updated", deployNow)
+	_ = s.reconciler.OnSecretsChanged(r.Context(), id, key+" updated", false)
 	log.Printf("audit: secret %q upserted on project %d from %s", key, id, s.clientIP(r))
-	msg := fmt.Sprintf("Secret %s saved.", key)
-	if deployNow {
-		msg += " Redeploy queued."
-	}
-	s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "ok", msg)
+	s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "ok", fmt.Sprintf("Secret %s saved. Click Resync & deploy when ready.", key))
 }
 
 func (s *Server) handleBulkSecrets(w http.ResponseWriter, r *http.Request) {
@@ -185,10 +180,9 @@ func (s *Server) handleBulkSecrets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	deployNow := r.FormValue("redeploy") == "on"
-	_ = s.reconciler.OnSecretsChanged(r.Context(), id, fmt.Sprintf("%d secrets imported", len(items)), deployNow)
+	_ = s.reconciler.OnSecretsChanged(r.Context(), id, fmt.Sprintf("%d secrets imported", len(items)), false)
 	log.Printf("audit: %d secret(s) bulk-imported on project %d from %s", len(items), id, s.clientIP(r))
-	s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "ok", fmt.Sprintf("Imported %d secrets.", len(items)))
+	s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "ok", fmt.Sprintf("Imported %d secrets. Click Resync & deploy when ready.", len(items)))
 }
 
 func (s *Server) handleDeleteSecret(w http.ResponseWriter, r *http.Request) {
@@ -316,14 +310,9 @@ func (s *Server) handleSecretsJSONSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	deployNow := r.FormValue("redeploy") == "on"
-	_ = s.reconciler.OnSecretsChanged(r.Context(), id, fmt.Sprintf("JSON updated (%d keys)", len(items)), deployNow)
+	_ = s.reconciler.OnSecretsChanged(r.Context(), id, fmt.Sprintf("JSON updated (%d keys)", len(items)), false)
 	log.Printf("audit: %d secret(s) replaced via JSON on project %d from %s", len(items), id, s.clientIP(r))
-	msg := fmt.Sprintf("Saved %d secret(s) from JSON.", len(items))
-	if deployNow {
-		msg += " Redeploy queued."
-	}
-	s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "ok", msg)
+	s.redirectWithFlash(w, r, fmt.Sprintf("/projects/%d?tab=secrets", id), "ok", fmt.Sprintf("Saved %d secret(s) from JSON. Click Resync & deploy when ready.", len(items)))
 }
 
 func parseEnvBlock(raw string) (map[string]string, error) {

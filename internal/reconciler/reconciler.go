@@ -336,6 +336,10 @@ func (r *Reconciler) SyncRepository(ctx context.Context, repoID int64, triggerTy
 		_ = r.db.UpdateProjectDesiredAndStatus(p.ID, hash, "out_of_sync")
 
 		if p.AutoSync {
+			if triggerType == "poll" && !needFetch && p.LastDeployedHash != "" && p.SyncStatus == "out_of_sync" {
+				// Avoid auto-deploying staged secret edits during idle poll ticks.
+				continue
+			}
 			detail := shortSHA(sha)
 			if msg != "" {
 				detail += " " + msg
@@ -538,10 +542,14 @@ func (r *Reconciler) OnSecretsChanged(ctx context.Context, projectID int64, deta
 	if err != nil {
 		return err
 	}
-	if hash != p.LastDeployedHash {
+	if hash == p.LastDeployedHash && p.LastDeployedHash != "" {
+		if p.DesiredHash != hash || p.SyncStatus != "synced" {
+			_ = r.db.UpdateProjectDesiredAndStatus(p.ID, hash, "synced")
+		}
+	} else {
 		_ = r.db.UpdateProjectDesiredAndStatus(p.ID, hash, "out_of_sync")
 	}
-	if deployNow || (p.AutoSync && hash != p.LastDeployedHash) {
+	if deployNow {
 		r.EnqueueDeploy(p.ID, Trigger{Type: "secret_changed", Detail: detail})
 	}
 	return nil

@@ -155,6 +155,17 @@ func TestAutoDiscoverPruneAndSelectiveRedeploy(t *testing.T) {
 	if err := r.OnSecretsChanged(context.Background(), bID, "API_KEY updated", false); err != nil {
 		t.Fatal(err)
 	}
+	bProj, _ := d.GetProject(bID)
+	if bProj.SyncStatus != "out_of_sync" {
+		t.Fatalf("expected app-b to be marked out_of_sync after secret change, got %q", bProj.SyncStatus)
+	}
+	if countOf("app-b") != 1 {
+		t.Fatalf("expected secret change with deployNow=false not to trigger redeploy, got count=%d", countOf("app-b"))
+	}
+	// Explicit resync (deployNow=true) triggers deploy only on app-b.
+	if err := r.OnSecretsChanged(context.Background(), bID, "API_KEY updated", true); err != nil {
+		t.Fatal(err)
+	}
 	waitUntil(t, func() bool { return countOf("app-b") == 2 })
 }
 
